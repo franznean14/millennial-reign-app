@@ -60,6 +60,17 @@
       background-color: var(--pwa-page-surface);
     }
 
+    /* Keep map labels out of the native fade behind the top tabs.
+       The status bar itself retains its live-painting edge-to-edge mode. */
+    .bwi-map-frame {
+      position: absolute;
+      inset: calc(max(env(safe-area-inset-top, 0px), var(--device-safe-top, 0px)) + 66px) 0 0;
+    }
+
+    .bwi-basic-map-banner {
+      top: 3.5rem;
+    }
+
     .pwa-status-underlay {
       display: block;
       position: fixed;
@@ -585,6 +596,10 @@ body > [data-radix-popper-content-wrapper] {
 /* Hide top bar when map view is active */
 .map-view-active header[class*="sticky"] {
   display: none !important;
+}
+
+.bwi-basic-map-dark .leaflet-tile-pane {
+  filter: grayscale(0.65) brightness(0.6);
 }
 
 /* MapLibre shell (BWI map) — z-index stays below drawers / nav chrome */

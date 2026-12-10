@@ -11,7 +11,7 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 });
 runInNewContext(outputText, { exports: exportsForTest });
-const { hasMapPosition, isMapViewport, boundsForPositions, cartoTileUrl } = exportsForTest;
+const { hasMapPosition, isMapViewport, boundsForPositions, MAP_ATTRIBUTION, MAP_TILE_URL } = exportsForTest;
 
 test("an invalid stored position is skipped without losing valid pins", () => {
   const valid = { lat: 10.705, lng: 122.568 };
@@ -33,7 +33,12 @@ test("restored camera must have usable coordinates and zoom", () => {
   assert.equal(isMapViewport({ center: [0, 0], zoom: 0 }), true);
 });
 
-test("both tile styles use one origin and only standard tile placeholders", () => {
-  assert.equal(cartoTileUrl(true), "https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png");
-  assert.equal(cartoTileUrl(false), "https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png");
+test("both map renderers use the same keyless street tiles with linked attribution", () => {
+  assert.equal(MAP_TILE_URL, "https://tile.openstreetmap.org/{z}/{x}/{y}.png");
+  assert.match(MAP_ATTRIBUTION, /https:\/\/www.openstreetmap.org\/copyright/);
+  for (const file of ["EstablishmentMap.tsx", "EstablishmentRasterMap.tsx"]) {
+    const renderer = readFileSync(join(__dirname, "../src/components/business", file), "utf8");
+    assert.match(renderer, /(?:tiles: \[|L\.tileLayer\()MAP_TILE_URL/);
+    assert.doesNotMatch(renderer, /CARTO|cartocdn|cartoTileUrl/);
+  }
 });

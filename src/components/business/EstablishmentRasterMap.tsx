@@ -5,7 +5,7 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import type { EstablishmentWithDetails } from "@/lib/db/business";
 import {
-  boundsForPositions, cartoTileUrl, DEFAULT_MAP_VIEW, MAP_ATTRIBUTION,
+  boundsForPositions, DEFAULT_MAP_VIEW, MAP_ATTRIBUTION, MAP_TILE_URL,
   MAP_MAX_NATIVE_ZOOM, type MapPosition, type MapViewport,
 } from "@/lib/map/establishment-viewport";
 
@@ -25,7 +25,6 @@ export function EstablishmentRasterMap({ pins, dark, initialView, onViewChange, 
   const markerLayer = useRef<L.LayerGroup | null>(null);
   const initialCamera = useRef(initialView);
   const firstPins = useRef(pins);
-  const firstDark = useRef(dark);
   const didFit = useRef(false);
   const callbacks = useRef({ onViewChange, onPinClick });
   const [tilesState, setTilesState] = useState<"loading" | "ready" | "error">("loading");
@@ -46,7 +45,7 @@ export function EstablishmentRasterMap({ pins, dark, initialView, onViewChange, 
       map.setView(camera.center, camera.zoom);
       didFit.current = !!initialCamera.current;
     }
-    const tiles = L.tileLayer(cartoTileUrl(firstDark.current), { maxNativeZoom: MAP_MAX_NATIVE_ZOOM, maxZoom: 22, attribution: MAP_ATTRIBUTION });
+    const tiles = L.tileLayer(MAP_TILE_URL, { maxNativeZoom: MAP_MAX_NATIVE_ZOOM, maxZoom: 22, attribution: MAP_ATTRIBUTION });
     tilesRef.current = tiles;
     const onTileLoad = () => setTilesState("ready");
     const onTileError = () => setTilesState((previous) => previous === "ready" ? previous : "error");
@@ -70,14 +69,6 @@ export function EstablishmentRasterMap({ pins, dark, initialView, onViewChange, 
   }, []);
 
   useEffect(() => {
-    const tiles = tilesRef.current;
-    if (tiles && dark !== firstDark.current) {
-      firstDark.current = dark;
-      tiles.setUrl(cartoTileUrl(dark));
-    }
-  }, [dark]);
-
-  useEffect(() => {
     const markers = markerLayer.current;
     const map = mapRef.current;
     if (!markers || !map) return;
@@ -99,8 +90,8 @@ export function EstablishmentRasterMap({ pins, dark, initialView, onViewChange, 
 
   return (
     <div className="relative h-full w-full">
-      <div ref={container} aria-label="Establishment map (basic mode)" className="h-full w-full" />
-      <div className="pointer-events-none absolute inset-x-3 top-[calc(max(env(safe-area-inset-top),var(--device-safe-top,0px))+5rem)] z-[500] flex justify-center">
+      <div ref={container} aria-label="Establishment map (basic mode)" className={`h-full w-full${dark ? " bwi-basic-map-dark" : ""}`} />
+      <div className="bwi-basic-map-banner pointer-events-none absolute inset-x-3 top-[calc(max(env(safe-area-inset-top),var(--device-safe-top,0px))+5rem)] z-[500] flex justify-center">
         <div className="pointer-events-auto rounded-lg border bg-background/95 px-3 py-2 text-sm shadow-sm">
           <span role="status">{tilesState === "error" ? "Map streets unavailable. Pins are still usable." : tilesState === "loading" ? "Loading basic map…" : "Basic map"}</span>
           {tilesState === "error" ? <button type="button" className="ml-3 underline" onClick={() => { setTilesState("loading"); tilesRef.current?.redraw(); }}>Retry</button> : null}

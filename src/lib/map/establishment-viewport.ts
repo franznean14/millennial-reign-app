@@ -34,8 +34,7 @@ export function boundsForPositions(points: readonly MapPosition[]): MapBounds | 
 
 export const DEFAULT_MAP_VIEW: MapViewport = { center: [14.5995, 120.9842], zoom: 13 };
 export const MAP_MAX_NATIVE_ZOOM = 19;
-export const MAP_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>';
+export const MAP_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>';
 
-export function cartoTileUrl(dark: boolean) {
-  return `https://basemaps.cartocdn.com/${dark ? "dark_all" : "light_all"}/{z}/{x}/{y}.png`;
-}
+// On-screen tiles only. Do not prefetch or offline-cache this public service.
+export const MAP_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";

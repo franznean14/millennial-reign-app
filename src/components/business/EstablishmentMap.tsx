@@ -26,8 +26,8 @@ import {
 } from "@/lib/map/establishment-label-bg";
 
 import {
-  boundsForPositions, cartoTileUrl, DEFAULT_MAP_VIEW, hasMapPosition, isMapViewport,
-  MAP_ATTRIBUTION, MAP_MAX_NATIVE_ZOOM, type MapViewport,
+  boundsForPositions, DEFAULT_MAP_VIEW, hasMapPosition, isMapViewport,
+  MAP_ATTRIBUTION, MAP_MAX_NATIVE_ZOOM, MAP_TILE_URL, type MapViewport,
 } from "@/lib/map/establishment-viewport";
 
 const EstablishmentRasterMap = dynamic(
@@ -139,9 +139,9 @@ function createBaseRasterStyle(isDark: boolean): StyleSpecification {
     version: 8,
     glyphs: "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
     sources: {
-      carto: {
+      streets: {
         type: "raster",
-        tiles: [cartoTileUrl(isDark)],
+        tiles: [MAP_TILE_URL],
         tileSize: 256,
         maxzoom: MAP_MAX_NATIVE_ZOOM,
         attribution: MAP_ATTRIBUTION,
@@ -149,18 +149,16 @@ function createBaseRasterStyle(isDark: boolean): StyleSpecification {
     },
     layers: [
       {
-        id: "carto-basemap",
+        id: "street-basemap",
         type: "raster",
-        source: "carto",
+        source: "streets",
         minzoom: 0,
         paint: isDark
           ? {
-              /** Dark + crisp: Carto dark is lifted badly at high brightness-min — keep mids low, cap highs, punch contrast */
-              "raster-brightness-min": 0.2,
-              "raster-brightness-max": 0.82,
-              "raster-contrast": 0.38,
-              "raster-saturation": -0.12,
-              "raster-hue-rotate": 22,
+              "raster-brightness-min": 0.06,
+              "raster-brightness-max": 0.58,
+              "raster-contrast": 0.05,
+              "raster-saturation": -0.65,
             }
           : {
               "raster-brightness-min": 0,
@@ -617,7 +615,7 @@ export function EstablishmentMap({
           ...(firstView.bounds ? { bounds: firstView.bounds, fitBoundsOptions: FIT_OPTIONS } : {}),
         }}
         maxZoom={22}
-        attributionControl={{ compact: true }}
+        attributionControl={{ compact: false }}
         interactiveLayerIds={interactiveLayerIds}
         onClick={handleMapClick}
         onLoad={handleMapLoad}
