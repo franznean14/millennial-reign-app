@@ -48,15 +48,15 @@ export default function RootLayout({
   return (
     <html lang="en" style={appPageColors} suppressHydrationWarning>
       <head>
-        {/* Leave status-bar style to WebKit; black-translucent forces the soft edge on Home Screen apps. */}
+        {/* Keep the Home Screen layout that lets CONG paint beneath the iPhone clock live. */}
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="theme-color" content={studyBibleLightPalette.page} suppressHydrationWarning />
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="apple-mobile-web-app-title" content="CONG" />
         <meta name="mobile-web-app-capable" content="yes" />
       </head>
       <body suppressHydrationWarning className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
-        <div className="pwa-top-surface pwa-top-surface-light" aria-hidden="true" />
-        <div className="pwa-top-surface pwa-top-surface-dark" aria-hidden="true" />
+        <div className="pwa-status-underlay" aria-hidden="true" />
         {/* FAB portal: fixed layer above sheets/dialogs; children use pointer-events-auto */}
         <div id="fab-root" className="pointer-events-none fixed inset-0 z-[100010]" />
         <ThemeInit />

@@ -38,9 +38,9 @@
   }
 }
 
-/* iOS Home Screen status color is sampled from a real top-edge fixed surface.
-   Keep its paint independent of the animated/portaled controls underneath. */
-.pwa-top-surface {
+/* Paint the edge-to-edge iOS layout under the native clock. Do not extend
+   the layer into the page or put interactive content in the safe area. */
+.pwa-status-underlay {
   display: none;
 }
 
@@ -56,30 +56,17 @@
 
 @media (display-mode: standalone) {
   @supports (-webkit-touch-callout: none) {
-    /* Modern iOS can use the page surface when it owns the status-bar area. */
     html, body {
       background-color: var(--pwa-page-surface);
     }
 
-    /* Replace the sampled fixed box on a theme switch. WebKit can retain
-       the old edge color while its original element is still rendered. */
-    :root:not(.dark) .pwa-top-surface-light {
+    .pwa-status-underlay {
       display: block;
-      background-color: var(--app-page-light);
-    }
-
-    :root.dark .pwa-top-surface-dark {
-      display: block;
-      background-color: var(--app-page-dark);
-    }
-
-    .pwa-top-surface {
       position: fixed;
       inset: 0 0 auto;
-      /* Keep a sampleable edge even when iOS reserves the status bar and reports a 0px inset. */
-      height: calc(max(env(safe-area-inset-top, 0px), var(--device-safe-top, 0px)) + 14px);
-      /* Above scrolling content, below portal controls and modal overlays. A hit-testable
-         surface also survives WebKit retrying past transparent pointer-events-none portals. */
+      height: env(safe-area-inset-top, 0px);
+      background-color: var(--pwa-page-surface);
+      pointer-events: none;
       z-index: 190;
     }
   }
