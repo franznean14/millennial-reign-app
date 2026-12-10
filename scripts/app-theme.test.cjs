@@ -40,3 +40,13 @@ test("the in-app theme changes the root and browser color together in both direc
     assert.equal(exports.readSavedTheme(), isDark);
   }
 });
+
+test("the standalone theme switches between distinct status-bar sample surfaces", () => {
+  const css = readFileSync(join(__dirname, "../src/app/globals.css"), "utf8");
+  for (const theme of ["light", "dark"]) {
+    assert.match(layout, new RegExp(`className="pwa-top-surface pwa-top-surface-${theme}" aria-hidden="true"`));
+  }
+  assert.match(css, /\.pwa-top-surface\s*\{\s*display: none/);
+  assert.match(css, /:root:not\(\.dark\) \.pwa-top-surface-light\s*\{\s*display: block;\s*background-color: var\(--app-page-light\)/);
+  assert.match(css, /:root\.dark \.pwa-top-surface-dark\s*\{\s*display: block;\s*background-color: var\(--app-page-dark\)/);
+});

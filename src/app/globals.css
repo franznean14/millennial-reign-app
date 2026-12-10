@@ -61,8 +61,19 @@
       background-color: var(--pwa-page-surface);
     }
 
-    .pwa-top-surface {
+    /* Replace the sampled fixed box on a theme switch. WebKit can retain
+       the old edge color while its original element is still rendered. */
+    :root:not(.dark) .pwa-top-surface-light {
       display: block;
+      background-color: var(--app-page-light);
+    }
+
+    :root.dark .pwa-top-surface-dark {
+      display: block;
+      background-color: var(--app-page-dark);
+    }
+
+    .pwa-top-surface {
       position: fixed;
       inset: 0 0 auto;
       /* Keep a sampleable edge even when iOS reserves the status bar and reports a 0px inset. */
@@ -70,7 +81,6 @@
       /* Above scrolling content, below portal controls and modal overlays. A hit-testable
          surface also survives WebKit retrying past transparent pointer-events-none portals. */
       z-index: 190;
-      background-color: var(--pwa-page-surface);
     }
   }
 }

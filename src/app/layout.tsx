@@ -55,7 +55,8 @@ export default function RootLayout({
         <meta name="mobile-web-app-capable" content="yes" />
       </head>
       <body suppressHydrationWarning className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
-        <div className="pwa-top-surface" aria-hidden="true" />
+        <div className="pwa-top-surface pwa-top-surface-light" aria-hidden="true" />
+        <div className="pwa-top-surface pwa-top-surface-dark" aria-hidden="true" />
         {/* FAB portal: fixed layer above sheets/dialogs; children use pointer-events-auto */}
         <div id="fab-root" className="pointer-events-none fixed inset-0 z-[100010]" />
         <ThemeInit />
