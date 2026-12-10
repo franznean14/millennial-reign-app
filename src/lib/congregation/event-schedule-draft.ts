@@ -1,5 +1,6 @@
 "use client";
 
+import { privateSessionStorage } from "@/lib/offline/identity";
 import type { EventType, MinistryType, RecurrencePattern } from "@/lib/db/eventSchedules";
 
 const PREFIX = "event-schedule-draft:v1:";
@@ -37,7 +38,7 @@ function key(congregationId: string) {
 export function readEventScheduleDraft(congregationId: string): EventScheduleDraftV1 | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = sessionStorage.getItem(key(congregationId));
+    const raw = privateSessionStorage.getItem(key(congregationId));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as EventScheduleDraftV1;
     if (parsed?.v !== 1) return null;
@@ -50,7 +51,7 @@ export function readEventScheduleDraft(congregationId: string): EventScheduleDra
 export function writeEventScheduleDraft(congregationId: string, draft: EventScheduleDraftV1): void {
   if (typeof window === "undefined") return;
   try {
-    sessionStorage.setItem(key(congregationId), JSON.stringify(draft));
+    privateSessionStorage.setItem(key(congregationId), JSON.stringify(draft));
   } catch {
     // quota / private mode
   }
@@ -59,7 +60,7 @@ export function writeEventScheduleDraft(congregationId: string, draft: EventSche
 export function clearEventScheduleDraft(congregationId: string): void {
   if (typeof window === "undefined") return;
   try {
-    sessionStorage.removeItem(key(congregationId));
+    privateSessionStorage.removeItem(key(congregationId));
   } catch {
     // ignore
   }

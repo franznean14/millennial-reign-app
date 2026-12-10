@@ -1,11 +1,14 @@
 "use client";
 
-import { cacheGet, cacheSet, cacheSetManyIfOutboxEmpty, outboxReadAll, outboxRemove } from "./store";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { cacheGet, cacheSet, cacheSetManyIfOutboxEmpty, isCongregationScopedEdit, outboxReadOwned, outboxRemove } from "./store";
+import { OFFLINE_IDENTITY_READY, offlineIdentity } from "./identity";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { normalizeDailyHours } from "@/lib/db/dailyRecords";
 
 export function initOfflineSync() {
-  const supabase = createSupabaseBrowserClient();
+  const browserAuth = createSupabaseBrowserClient().auth;
+  const isActive = (userId: string) => !disposed && offlineIdentity()?.userId === userId;
 
   const dispatchReachability = (reachable: boolean, backendReachable?: boolean, originReachable?: boolean) => {
     try {
@@ -64,24 +67,35 @@ export function initOfflineSync() {
     }
   };
 
-  const flushOutbox = async (): Promise<boolean> => {
+  type Scope = { userId: string; congregationId?: string | null };
+  const flushOutbox = async (supabase: SupabaseClient, scope: Scope): Promise<boolean> => {
+    const { userId } = scope;
     try {
-      await supabase.auth.getSession();
-      const items = await outboxReadAll();
+      const items = await outboxReadOwned({ userId });
+      if (!isActive(userId)) return false;
       if (!items.length) return true;
 
       // Separate operations
-      const daily = items.filter((i) => i.type === "upsert_daily");
-      const deletes = items.filter((i) => i.type === "delete_daily");
-      const profiles = items.filter((i) => i.type === "upsert_profile");
-      const bibleStudyVisits = items.filter((i) => i.type === "add_bible_study_with_visit");
-      const bibleStudyDeletes = items.filter((i) => i.type === "delete_bible_study_with_visit");
+      const daily = items.filter((i) => i.type === "upsert_daily" && i.payload?.user_id === userId);
+      const deletes = items.filter((i) => i.type === "delete_daily" && i.payload?.user_id === userId);
+      if (items.some((i) => isCongregationScopedEdit(i.type))) {
+        const { data } = await supabase.rpc("get_my_profile");
+        if (data?.id === userId && (typeof data.congregation_id === "string" || data.congregation_id === null)) {
+          scope.congregationId = data.congregation_id;
+        }
+      }
+      const inCongregation = (i: { congregationId?: string | null }) =>
+        scope.congregationId !== undefined && i.congregationId === scope.congregationId;
+      const profiles = items.filter((i) => i.type === "upsert_profile" && inCongregation(i));
+      const bibleStudyVisits = items.filter((i) => i.type === "add_bible_study_with_visit" && scope.congregationId !== null && inCongregation(i));
+      const bibleStudyDeletes = items.filter((i) => i.type === "delete_bible_study_with_visit" && scope.congregationId !== null && inCongregation(i));
 
       let anyFlushed = false;
 
       // Batch daily upserts in chunks to speed up sync
       const chunkSize = 200;
       for (let i = 0; i < daily.length; i += chunkSize) {
+        if (!isActive(userId)) return false;
         const chunk = daily.slice(i, i + chunkSize);
         const payloads = chunk.map((c: any) => ({
           ...c.payload,
@@ -117,11 +131,9 @@ export function initOfflineSync() {
 
       // Process profile updates (few, do sequentially)
       for (const item of profiles) {
+        if (!isActive(userId)) return false;
         try {
-          const { data: userRes } = await supabase.auth.getUser();
-          const uid = userRes.user?.id;
-          if (!uid) throw new Error("No session");
-          const payload = { id: uid, ...item.payload } as any;
+          const payload = { ...item.payload, id: userId };
           const { error } = await supabase.from("profiles").upsert(payload, { onConflict: "id" });
           if (error) throw error;
           await outboxRemove(item.id!);
@@ -131,6 +143,7 @@ export function initOfflineSync() {
 
       // Process bible study visit RPC calls (sequential to preserve order)
       for (const item of bibleStudyVisits) {
+        if (!isActive(userId)) return false;
         try {
           const { data, error } = await supabase.rpc("add_bible_study_with_visit", item.payload);
           if (error) throw error;
@@ -153,6 +166,7 @@ export function initOfflineSync() {
 
       // Process bible study deletes (sequential to preserve order)
       for (const item of bibleStudyDeletes) {
+        if (!isActive(userId)) return false;
         try {
           const { data, error } = await supabase.rpc("delete_bible_study_with_visit", item.payload);
           if (error) throw error;
@@ -181,17 +195,18 @@ export function initOfflineSync() {
           if (!byUser.has(u)) byUser.set(u, []);
           byUser.get(u)!.push(d);
         }
-        for (const [userId, list] of byUser.entries()) {
+        for (const [recordOwner, list] of byUser.entries()) {
+          if (!isActive(userId)) return false;
           try {
             const dates = list.map((x) => x.payload.date);
-            const { error } = await supabase.from("daily_records").delete().eq("user_id", userId).in("date", dates);
+            const { error } = await supabase.from("daily_records").delete().eq("user_id", recordOwner).in("date", dates);
             if (error) throw error;
             // Update caches
             for (const dt of dates) {
-              const keyDay = `daily:${userId}:${dt}`;
+              const keyDay = `daily:${recordOwner}:${dt}`;
               await cacheSet(keyDay, null);
               const mk = String(dt).slice(0, 7);
-              const keyMonth = `daily:${userId}:month:${mk}`;
+              const keyMonth = `daily:${recordOwner}:month:${mk}`;
               const monthCache = (await cacheGet<any[]>(keyMonth)) || [];
               const next = monthCache.filter((r) => r.date !== dt);
               await cacheSet(keyMonth, next);
@@ -202,7 +217,8 @@ export function initOfflineSync() {
         }
       }
 
-      const outboxEmpty = (await outboxReadAll()).length === 0;
+      const outboxEmpty = (await outboxReadOwned(scope)).length === 0;
+      if (!isActive(userId)) return false;
       if (anyFlushed && outboxEmpty) {
         try {
           window.dispatchEvent(new CustomEvent("daily-record-updated"));
@@ -215,12 +231,10 @@ export function initOfflineSync() {
     }
   };
 
-  const hydrateCache = async () => {
+  const hydrateCache = async (supabase: SupabaseClient, scope: Scope) => {
+    const { userId } = scope;
     try {
-      await supabase.auth.getSession();
-      const { data: userRes } = await supabase.auth.getUser();
-      const userId = userRes.user?.id;
-      if (!userId) return;
+      if (!isActive(userId)) return;
 
       // Get profile for timezone and cache it
       const { data: profile } = await supabase.rpc("get_my_profile");
@@ -251,7 +265,7 @@ export function initOfflineSync() {
       const list = (data ?? []) as any[];
 
       // Populate day cache and month caches
-      const entries: Array<readonly [string, unknown]> = profile ? [[`profile:${userId}`, profile]] : [];
+      const entries: Array<readonly [string, unknown]> = profile?.id === userId ? [[`profile:${userId}`, profile]] : [];
       const monthMap = new Map<string, any[]>();
       for (const rec of list) {
         entries.push([`daily:${rec.user_id}:${rec.date}`, rec]);
@@ -264,7 +278,7 @@ export function initOfflineSync() {
         arr.sort((a, b) => a.date.localeCompare(b.date));
         entries.push([`daily:${userId}:month:${mk}`, arr]);
       }
-      if (!(await cacheSetManyIfOutboxEmpty(entries))) return;
+      if (!isActive(userId) || !(await cacheSetManyIfOutboxEmpty(entries, scope))) return;
 
       // Notify UI to refresh from cache; no network fetch in listeners
       try {
@@ -294,9 +308,25 @@ export function initOfflineSync() {
       running = true;
       void pingOrigin();
       try {
-        // Refresh the snapshot after any queued writes, not in parallel.
-        const outboxEmpty = await flushOutbox();
-        if (outboxEmpty && !disposed && navigator.onLine) await hydrateCache();
+        const { data, error } = await browserAuth.getSession();
+        const session = data?.session;
+        if (error || !session?.user.id || !session.access_token || !isActive(session.user.id)) return;
+        const userId = session.user.id;
+        const token = session.access_token;
+        // Authenticate this exact JWT; all downstream operations use the same
+        // token, not a mutable client session that may switch users mid-flush.
+        const verified = await browserAuth.getUser(token);
+        if (verified.error || verified.data.user?.id !== userId || !isActive(userId)) return;
+        const supabase = createClient(
+          process.env.NEXT_PUBLIC_SUPABASE_URL!,
+          process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+          { accessToken: async () => token },
+        );
+        const scope: Scope = { userId };
+        const outboxEmpty = await flushOutbox(supabase, scope);
+        if (outboxEmpty && isActive(userId) && navigator.onLine) await hydrateCache(supabase, scope);
+      } catch {
+        // A stale or unavailable login leaves the queue intact.
       } finally {
         running = false;
         if (reconnectQueued) {
@@ -312,11 +342,13 @@ export function initOfflineSync() {
     runOnlineTasks(true);
   };
   const onOffline = () => dispatchReachability(false, false, false);
+  const onIdentityReady = () => runOnlineTasks();
   const onVisible = () => {
     if (document.visibilityState === "visible") runOnlineTasks();
   };
 
   window.addEventListener("online", onOnline);
+  window.addEventListener(OFFLINE_IDENTITY_READY, onIdentityReady);
   window.addEventListener("offline", onOffline);
   document.addEventListener("visibilitychange", onVisible);
   // Kick once on load
@@ -332,6 +364,7 @@ export function initOfflineSync() {
     disposed = true;
     if (pending !== undefined) clearTimeout(pending);
     window.removeEventListener("online", onOnline);
+    window.removeEventListener(OFFLINE_IDENTITY_READY, onIdentityReady);
     window.removeEventListener("offline", onOffline);
     document.removeEventListener("visibilitychange", onVisible);
   };

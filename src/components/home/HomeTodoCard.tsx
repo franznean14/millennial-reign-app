@@ -1,5 +1,6 @@
 "use client";
 
+import { privateLocalStorage } from "@/lib/offline/identity";
 import {
   useEffect,
   useState,
@@ -164,7 +165,7 @@ function readLocalTodosCache(
 ): { open: MyOpenCallTodoItem[]; completed: MyOpenCallTodoItem[]; syncedAt: number } | null {
   try {
     if (typeof window === "undefined") return null;
-    const raw = window.localStorage.getItem(TODOS_LOCAL_STORAGE_KEY(scopeKey));
+    const raw = privateLocalStorage.getItem(TODOS_LOCAL_STORAGE_KEY(scopeKey));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as {
       open?: MyOpenCallTodoItem[];
@@ -191,7 +192,7 @@ function writeLocalTodosCache(
 ): void {
   try {
     if (typeof window === "undefined") return;
-    window.localStorage.setItem(
+    privateLocalStorage.setItem(
       TODOS_LOCAL_STORAGE_KEY(scopeKey),
       JSON.stringify({ open, completed, syncedAt })
     );
@@ -868,7 +869,7 @@ export function HomeTodoCard({
   useEffect(() => {
     if (!filterScopeKey) return;
     try {
-      const raw = window.localStorage.getItem(TODO_FILTERS_LOCAL_STORAGE_KEY(filterScopeKey));
+      const raw = privateLocalStorage.getItem(TODO_FILTERS_LOCAL_STORAGE_KEY(filterScopeKey));
       if (!raw) {
         setFiltersHydrated(true);
         return;
@@ -891,7 +892,7 @@ export function HomeTodoCard({
     if (!filterScopeKey) return;
     const applyStoredFilters = () => {
       try {
-        const raw = window.localStorage.getItem(TODO_FILTERS_LOCAL_STORAGE_KEY(filterScopeKey));
+        const raw = privateLocalStorage.getItem(TODO_FILTERS_LOCAL_STORAGE_KEY(filterScopeKey));
         if (!raw) return;
         const parsed = JSON.parse(raw) as StoredTodoFiltersPayload;
         applyStoredTodoFiltersFromParsed(
@@ -928,8 +929,8 @@ export function HomeTodoCard({
     try {
       const storageKey = TODO_FILTERS_LOCAL_STORAGE_KEY(filterScopeKey);
       const payload = serializeStoredTodoFiltersPayload(filters, searchValue, dueDateFilter);
-      if (window.localStorage.getItem(storageKey) === payload) return;
-      window.localStorage.setItem(storageKey, payload);
+      if (privateLocalStorage.getItem(storageKey) === payload) return;
+      privateLocalStorage.setItem(storageKey, payload);
       window.dispatchEvent(
         new CustomEvent(HOME_TODO_FILTERS_SYNC_EVENT, {
           detail: { filterScopeKey },
@@ -945,7 +946,7 @@ export function HomeTodoCard({
     const loadParticipants = async () => {
       try {
         try {
-          const cachedRaw = window.localStorage.getItem(PARTICIPANTS_CACHE_KEY);
+          const cachedRaw = privateLocalStorage.getItem(PARTICIPANTS_CACHE_KEY);
           if (cachedRaw) {
             const cached = JSON.parse(cachedRaw) as {
               items?: Array<{ id: string; first_name: string; last_name: string; avatar_url?: string }>;
@@ -967,7 +968,7 @@ export function HomeTodoCard({
         const participants = await getBwiParticipants();
         if (cancelled) return;
         setParticipantsById(participantsToById(participants));
-        window.localStorage.setItem(PARTICIPANTS_CACHE_KEY, JSON.stringify({ items: participants }));
+        privateLocalStorage.setItem(PARTICIPANTS_CACHE_KEY, JSON.stringify({ items: participants }));
       } catch {
         if (!cancelled) setParticipantsById({});
       } finally {
@@ -1799,7 +1800,7 @@ export function HomeTodoCard({
     let finalRows = rowsToApply;
     if (strategy === "append") {
       try {
-        const raw = window.localStorage.getItem(BULK_TODO_DRAFT_KEY);
+        const raw = privateLocalStorage.getItem(BULK_TODO_DRAFT_KEY);
         const parsed = raw ? (JSON.parse(raw) as { rows?: BulkPrefillRow[] }) : null;
         const existingRows = Array.isArray(parsed?.rows) ? parsed.rows : [];
         finalRows = [...existingRows, ...rowsToApply];
@@ -1809,7 +1810,7 @@ export function HomeTodoCard({
     }
 
     try {
-      window.localStorage.setItem(BULK_TODO_DRAFT_KEY, JSON.stringify({ rows: finalRows }));
+      privateLocalStorage.setItem(BULK_TODO_DRAFT_KEY, JSON.stringify({ rows: finalRows }));
     } catch {}
 
     try {
@@ -1902,7 +1903,7 @@ export function HomeTodoCard({
     });
 
     try {
-      const raw = window.localStorage.getItem(BULK_TODO_DRAFT_KEY);
+      const raw = privateLocalStorage.getItem(BULK_TODO_DRAFT_KEY);
       const parsed = raw ? (JSON.parse(raw) as { rows?: unknown[] }) : null;
       const existingRows = Array.isArray(parsed?.rows) ? parsed.rows : [];
       if (existingRows.length > 0) {

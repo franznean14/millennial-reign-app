@@ -650,7 +650,7 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
                 p_note: BIBLE_STUDY_CALL_NOTE,
                 p_visit_id: visitId
               }
-            });
+            }, userId);
             toast.success("Saved offline. Will sync when online.");
           } else {
             const supabase = createSupabaseBrowserClient();
@@ -803,7 +803,7 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
               p_visit_id: visitId,
               p_visit_date: date
             }
-          });
+          }, userId);
           toast.success("Deleted offline. Will sync when online.");
         } catch (error: any) {
           console.error('Error queueing delete visit entry:', error);

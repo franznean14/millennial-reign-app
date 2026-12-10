@@ -1,5 +1,6 @@
 "use client";
 
+import { privateLocalStorage } from "@/lib/offline/identity";
 import { useState, useEffect, useCallback, useMemo, useRef, type ComponentType } from "react";
 import dynamic from "next/dynamic";
 // Lazy-load Supabase client to keep initial bundle small
@@ -264,10 +265,10 @@ export function AppClient() {
     let isMounted = true;
     try {
       if (typeof window === "undefined") return;
-      const rawEst = window.localStorage.getItem("business:filters:establishments");
+      const rawEst = privateLocalStorage.getItem("business:filters:establishments");
       const rawHh =
-        window.localStorage.getItem("business:filters:contacts") ??
-        window.localStorage.getItem("business:filters:householders");
+        privateLocalStorage.getItem("business:filters:contacts") ??
+        privateLocalStorage.getItem("business:filters:householders");
       const merge = (raw: string | null, prev: BusinessFiltersState): BusinessFiltersState => {
         if (!raw) return prev;
         try {
@@ -310,8 +311,8 @@ export function AppClient() {
     if (!filtersHydrated) return;
     try {
       if (typeof window === "undefined") return;
-      window.localStorage.setItem("business:filters:establishments", JSON.stringify(filtersEstablishments));
-      window.localStorage.setItem("business:filters:contacts", JSON.stringify(filtersContacts));
+      privateLocalStorage.setItem("business:filters:establishments", JSON.stringify(filtersEstablishments));
+      privateLocalStorage.setItem("business:filters:contacts", JSON.stringify(filtersContacts));
     } catch {}
   }, [filtersEstablishments, filtersContacts, filtersHydrated]);
 

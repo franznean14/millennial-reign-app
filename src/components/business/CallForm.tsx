@@ -1,5 +1,6 @@
 "use client";
 
+import { privateLocalStorage } from "@/lib/offline/identity";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -191,7 +192,7 @@ export function CallForm({ establishments, selectedEstablishmentId, onSaved, ini
     if (initialVisit?.id || selectedEstablishmentId) return;
     try {
       if (typeof window === "undefined") return;
-      const raw = window.localStorage.getItem("business:filters:establishments");
+      const raw = privateLocalStorage.getItem("business:filters:establishments");
       if (!raw) return;
       const filters = JSON.parse(raw) as { areas?: string[] };
       if (filters && Array.isArray(filters.areas) && filters.areas.length > 0) {
@@ -207,7 +208,7 @@ export function CallForm({ establishments, selectedEstablishmentId, onSaved, ini
   useEffect(() => {
     const loadParticipants = async () => {
       try {
-        const cachedRaw = window.localStorage.getItem(PARTICIPANTS_CACHE_KEY);
+        const cachedRaw = privateLocalStorage.getItem(PARTICIPANTS_CACHE_KEY);
         if (cachedRaw) {
           const cached = JSON.parse(cachedRaw) as {
             items?: Array<{ id: string; first_name: string; last_name: string; avatar_url?: string }>;
@@ -223,7 +224,7 @@ export function CallForm({ establishments, selectedEstablishmentId, onSaved, ini
         }
         const participantsList = await getBwiParticipants();
         setParticipants(participantsList);
-        window.localStorage.setItem(PARTICIPANTS_CACHE_KEY, JSON.stringify({ items: participantsList }));
+        privateLocalStorage.setItem(PARTICIPANTS_CACHE_KEY, JSON.stringify({ items: participantsList }));
         const supabase = createSupabaseBrowserClient();
         const { data: profile } = await supabase.rpc('get_my_profile');
         if (profile && !initialVisit?.id) {
@@ -422,7 +423,7 @@ export function CallForm({ establishments, selectedEstablishmentId, onSaved, ini
       setExistingGuests((prev) => {
         const next = Array.from(new Set([...prev, slot.name.trim()])).filter((value) => value.length > 0);
         try {
-          window.localStorage.setItem(GUEST_NAMES_CACHE_KEY, JSON.stringify({ names: next }));
+          privateLocalStorage.setItem(GUEST_NAMES_CACHE_KEY, JSON.stringify({ names: next }));
         } catch {}
         return next;
       });
@@ -441,7 +442,7 @@ export function CallForm({ establishments, selectedEstablishmentId, onSaved, ini
   useEffect(() => {
     if (!addPublisherDrawerOpen) return;
     try {
-      const cachedRaw = window.localStorage.getItem(GUEST_NAMES_CACHE_KEY);
+      const cachedRaw = privateLocalStorage.getItem(GUEST_NAMES_CACHE_KEY);
       if (cachedRaw) {
         const cached = JSON.parse(cachedRaw) as { names?: string[] };
         if (Array.isArray(cached?.names)) {
@@ -467,7 +468,7 @@ export function CallForm({ establishments, selectedEstablishmentId, onSaved, ini
       );
       setExistingGuests(normalized);
       try {
-        window.localStorage.setItem(GUEST_NAMES_CACHE_KEY, JSON.stringify({ names: normalized }));
+        privateLocalStorage.setItem(GUEST_NAMES_CACHE_KEY, JSON.stringify({ names: normalized }));
       } catch {}
     });
   }, [addPublisherDrawerOpen]);

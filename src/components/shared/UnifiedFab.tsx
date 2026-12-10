@@ -1,5 +1,6 @@
 "use client";
 
+import { privateLocalStorage } from "@/lib/offline/identity";
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactElement, useCallback } from "react";
 import { FormModal } from "@/components/shared/FormModal";
 import { FabMenu } from "@/components/shared/FabMenu";
@@ -140,7 +141,7 @@ export function UnifiedFab({
   const getDraftBulkTodoKind = (): "new" | "edit" | "mixed" => {
     try {
       if (typeof window === "undefined") return "new";
-      const raw = window.localStorage.getItem("business:bulk-todos:draft:v1");
+      const raw = privateLocalStorage.getItem("business:bulk-todos:draft:v1");
       if (!raw) return "new";
       const parsed = JSON.parse(raw) as { rows?: Array<{ sourceTodoId?: string | null }> };
       const rows = Array.isArray(parsed?.rows) ? parsed.rows : [];
@@ -292,7 +293,7 @@ export function UnifiedFab({
   const readBulkDraftSavedEditCount = (): number => {
     try {
       if (typeof window === "undefined") return 0;
-      const raw = window.localStorage.getItem("business:bulk-todos:draft:v1");
+      const raw = privateLocalStorage.getItem("business:bulk-todos:draft:v1");
       if (!raw) return 0;
       const parsed = JSON.parse(raw) as { rows?: Array<{ sourceTodoId?: string | null }> };
       const draftRows = Array.isArray(parsed?.rows) ? parsed.rows : [];

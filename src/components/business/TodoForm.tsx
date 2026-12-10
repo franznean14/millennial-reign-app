@@ -1,5 +1,6 @@
 "use client";
 
+import { privateLocalStorage } from "@/lib/offline/identity";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -177,7 +178,7 @@ export function TodoForm({
   useEffect(() => {
     const loadParticipants = async () => {
       try {
-        const cachedRaw = window.localStorage.getItem(PARTICIPANTS_CACHE_KEY);
+        const cachedRaw = privateLocalStorage.getItem(PARTICIPANTS_CACHE_KEY);
         if (cachedRaw) {
           const cached = JSON.parse(cachedRaw) as {
             items?: Array<{ id: string; first_name: string; last_name: string; avatar_url?: string }>;
@@ -193,7 +194,7 @@ export function TodoForm({
         }
         const list = await getBwiParticipants();
         setParticipants(list);
-        window.localStorage.setItem(PARTICIPANTS_CACHE_KEY, JSON.stringify({ items: list }));
+        privateLocalStorage.setItem(PARTICIPANTS_CACHE_KEY, JSON.stringify({ items: list }));
         const supabase = createSupabaseBrowserClient();
         const { data: profile } = await supabase.rpc("get_my_profile");
         if (!initialTodo && profile && slots.length === 0) {
@@ -209,7 +210,7 @@ export function TodoForm({
   useEffect(() => {
     if (!addPublisherDrawerOpen) return;
     try {
-      const cachedRaw = window.localStorage.getItem(GUEST_NAMES_CACHE_KEY);
+      const cachedRaw = privateLocalStorage.getItem(GUEST_NAMES_CACHE_KEY);
       if (cachedRaw) {
         const cached = JSON.parse(cachedRaw) as { names?: string[] };
         if (Array.isArray(cached?.names)) {
@@ -235,7 +236,7 @@ export function TodoForm({
       );
       setExistingGuests(normalized);
       try {
-        window.localStorage.setItem(GUEST_NAMES_CACHE_KEY, JSON.stringify({ names: normalized }));
+        privateLocalStorage.setItem(GUEST_NAMES_CACHE_KEY, JSON.stringify({ names: normalized }));
       } catch {}
     });
   }, [addPublisherDrawerOpen]);
@@ -326,7 +327,7 @@ export function TodoForm({
       setExistingGuests((prev) => {
         const next = Array.from(new Set([...prev, slot.name.trim()])).filter((value) => value.length > 0);
         try {
-          window.localStorage.setItem(GUEST_NAMES_CACHE_KEY, JSON.stringify({ names: next }));
+          privateLocalStorage.setItem(GUEST_NAMES_CACHE_KEY, JSON.stringify({ names: next }));
         } catch {}
         return next;
       });
