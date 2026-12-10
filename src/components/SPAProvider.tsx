@@ -16,6 +16,7 @@ import {
   type NavPermissions,
 } from '@/lib/app/nav-permissions-cache';
 import { cacheGet } from '@/lib/offline/store';
+import { bindOfflineIdentity, confirmOfflineMembership, lockOfflineIdentity, offlineIdentity } from '@/lib/offline/identity';
 
 interface SPAContextType {
   currentSection: string;
@@ -110,6 +111,7 @@ export function SPAProvider({ children }: { children: ReactNode }) {
         // If it's a refresh token error, clear the session and redirect to login
         if (error.message?.includes('Refresh Token') || error.message?.includes('Invalid Refresh Token')) {
           console.log('Refresh token invalid, clearing session...');
+          lockOfflineIdentity();
           clearAppBootSession();
           clearCachedNavPermissions();
           await supabase.auth.signOut();
@@ -118,11 +120,16 @@ export function SPAProvider({ children }: { children: ReactNode }) {
           setUserPermissions({ showCongregation: false, showBusiness: false });
           // Redirect to login page
           window.location.href = '/login';
-          // Don't return here, let it continue to finally block
+          return;
         }
       }
       
       if (session?.user) {
+        if (!bindOfflineIdentity(session.user.id)) {
+          setIsAuthenticated(false);
+          window.location.reload();
+          return;
+        }
         setIsAuthenticated(true);
 
         const cachedNav = readCachedNavPermissions(session.user.id);
@@ -141,6 +148,7 @@ export function SPAProvider({ children }: { children: ReactNode }) {
         }
 
         const mfaPending = await computeMfaPasskeyRequired(supabase).catch(() => false);
+        if (offlineIdentity()?.userId !== session.user.id) return;
         setMfaPasskeyRequired(mfaPending);
 
         // Check user permissions
@@ -150,7 +158,13 @@ export function SPAProvider({ children }: { children: ReactNode }) {
           .eq('id', session.user.id)
           .single();
 
-        if (profile) {
+        if (offlineIdentity()?.userId !== session.user.id) return;
+        if (profile?.id === session.user.id) {
+          if (!confirmOfflineMembership(session.user.id, profile.congregation_id ?? null)) {
+            setIsAuthenticated(false);
+            window.location.reload();
+            return;
+          }
           applyNavPermissions(session.user.id, deriveNavPermissions(profile));
         }
 
@@ -166,6 +180,7 @@ export function SPAProvider({ children }: { children: ReactNode }) {
           }
         }
       } else {
+        lockOfflineIdentity();
         setIsAuthenticated(false);
         setMfaPasskeyRequired(false);
         clearCachedNavPermissions();
@@ -233,12 +248,15 @@ export function SPAProvider({ children }: { children: ReactNode }) {
     const supabase = createSupabaseBrowserClient();
     
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event) => {
+      (event, session) => {
         if (event === 'SIGNED_OUT') {
+          lockOfflineIdentity();
+          setIsAuthenticated(false);
           clearAppBootSession();
           clearCachedNavPermissions();
           authInitializedRef.current = false;
-          checkAuth({ silent: false });
+          // Avoid calling auth helpers inside Supabase's auth event lock.
+          setTimeout(() => void checkAuth({ silent: false }), 0);
           return;
         }
 
@@ -247,8 +265,13 @@ export function SPAProvider({ children }: { children: ReactNode }) {
           event === 'SIGNED_IN' ||
           event === 'MFA_CHALLENGE_VERIFIED'
         ) {
-          // Token refresh on resume must not replay the full-screen boot loader
-          checkAuth({ silent: authInitializedRef.current });
+          if (session?.user && !bindOfflineIdentity(session.user.id)) {
+            setIsAuthenticated(false);
+            window.location.reload();
+            return;
+          }
+          // Token refresh on resume must not replay the full-screen boot loader.
+          setTimeout(() => void checkAuth({ silent: authInitializedRef.current }), 0);
         }
       }
     );

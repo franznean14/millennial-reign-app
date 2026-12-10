@@ -1,5 +1,6 @@
 "use client";
 
+import { privateLocalStorage } from "@/lib/offline/identity";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -212,7 +213,7 @@ export function ContactForm({ establishments, selectedEstablishmentId, onSaved, 
   useEffect(() => {
     try {
       if (typeof window === "undefined") return;
-      const raw = window.localStorage.getItem("business:filters:contacts");
+      const raw = privateLocalStorage.getItem("business:filters:contacts");
       if (!raw) return;
       const filters = JSON.parse(raw) as any;
       if (filters && Array.isArray(filters.statuses) && filters.statuses.length > 0) {

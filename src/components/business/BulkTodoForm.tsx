@@ -1,5 +1,6 @@
 "use client";
 
+import { privateLocalStorage } from "@/lib/offline/identity";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -415,7 +416,7 @@ export function BulkTodoForm({
   useEffect(() => {
     const loadParticipants = async () => {
       try {
-        const cachedRaw = window.localStorage.getItem(PARTICIPANTS_CACHE_KEY);
+        const cachedRaw = privateLocalStorage.getItem(PARTICIPANTS_CACHE_KEY);
         if (cachedRaw) {
           const cached = JSON.parse(cachedRaw) as {
             items?: Array<{ id: string; first_name: string; last_name: string; avatar_url?: string }>;
@@ -436,7 +437,7 @@ export function BulkTodoForm({
       try {
         const list = await getBwiParticipants();
         setParticipants(list);
-        window.localStorage.setItem(PARTICIPANTS_CACHE_KEY, JSON.stringify({ items: list }));
+        privateLocalStorage.setItem(PARTICIPANTS_CACHE_KEY, JSON.stringify({ items: list }));
       } catch (error) {
         console.error("[BulkTodoForm] Failed to load participants:", error);
       }
@@ -464,7 +465,7 @@ export function BulkTodoForm({
   useEffect(() => {
     const loadCachedGuestNames = () => {
       try {
-        const raw = window.localStorage.getItem(GUEST_NAMES_CACHE_KEY);
+        const raw = privateLocalStorage.getItem(GUEST_NAMES_CACHE_KEY);
         if (!raw) return;
         const parsed = JSON.parse(raw) as { names?: string[] };
         if (!Array.isArray(parsed?.names)) return;
@@ -487,7 +488,7 @@ export function BulkTodoForm({
 
   useEffect(() => {
     try {
-      const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+      const raw = privateLocalStorage.getItem(DRAFT_STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw) as {
         rows?: Array<Partial<BulkTodoDraftRow> & Record<string, unknown>>;
@@ -592,7 +593,7 @@ export function BulkTodoForm({
   useEffect(() => {
     if (!draftHydrated) return;
     try {
-      window.localStorage.setItem(
+      privateLocalStorage.setItem(
         DRAFT_STORAGE_KEY,
         JSON.stringify({
           rows,
@@ -1088,7 +1089,7 @@ export function BulkTodoForm({
     const loadLatestInsights = async () => {
       try {
         try {
-          const cachedRaw = window.localStorage.getItem(TARGET_INSIGHTS_CACHE_KEY);
+          const cachedRaw = privateLocalStorage.getItem(TARGET_INSIGHTS_CACHE_KEY);
           if (cachedRaw) {
             const cached = JSON.parse(cachedRaw) as {
               savedAt?: number;
@@ -1325,7 +1326,7 @@ export function BulkTodoForm({
         if (!cancelled) {
           setLatestInsightByTarget(insights);
           setPendingTodosByTarget(pendingByTarget);
-          window.localStorage.setItem(
+          privateLocalStorage.setItem(
             TARGET_INSIGHTS_CACHE_KEY,
             JSON.stringify({
               savedAt: Date.now(),
@@ -2185,7 +2186,7 @@ export function BulkTodoForm({
       }
 
       if (remainingRows.length === 0) {
-        window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+        privateLocalStorage.removeItem(DRAFT_STORAGE_KEY);
         onSaved();
       }
     } finally {
@@ -2554,7 +2555,7 @@ export function BulkTodoForm({
       }
 
       if (remainingRows.length === 0) {
-        window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+        privateLocalStorage.removeItem(DRAFT_STORAGE_KEY);
         onSaved();
       }
     } finally {
@@ -2596,7 +2597,7 @@ export function BulkTodoForm({
     setExistingGuestNames((prev) => {
       const next = Array.from(new Set([...prev, normalized]));
       try {
-        window.localStorage.setItem(GUEST_NAMES_CACHE_KEY, JSON.stringify({ names: next }));
+        privateLocalStorage.setItem(GUEST_NAMES_CACHE_KEY, JSON.stringify({ names: next }));
       } catch {}
       return next;
     });
@@ -2615,7 +2616,7 @@ export function BulkTodoForm({
         )
       );
       setExistingGuestNames(names);
-      window.localStorage.setItem(GUEST_NAMES_CACHE_KEY, JSON.stringify({ names }));
+      privateLocalStorage.setItem(GUEST_NAMES_CACHE_KEY, JSON.stringify({ names }));
     } catch (error) {
       console.error("[BulkTodoForm] Failed to load guest names:", error);
     }

@@ -1,5 +1,6 @@
 "use client";
 
+import { privateLocalStorage } from "@/lib/offline/identity";
 import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -141,7 +142,7 @@ export function EstablishmentForm({ onSaved, onDelete, onArchive, selectedArea, 
     latestDraftRef.current = null;
     try {
       if (typeof window !== "undefined" && initialData.id) {
-        window.localStorage.removeItem(`draft:establishment:edit:${initialData.id}`);
+        privateLocalStorage.removeItem(`draft:establishment:edit:${initialData.id}`);
       }
     } catch {}
     loadCompleteRef.current = true;
@@ -171,7 +172,7 @@ export function EstablishmentForm({ onSaved, onDelete, onArchive, selectedArea, 
       // Prefill from active business filters if available (localStorage)
       try {
         if (typeof window !== "undefined") {
-          const raw = window.localStorage.getItem("business:filters:establishments");
+          const raw = privateLocalStorage.getItem("business:filters:establishments");
           if (raw) {
             const filters = JSON.parse(raw) as any;
             if (!draftAppliedRef.current) {
@@ -189,7 +190,7 @@ export function EstablishmentForm({ onSaved, onDelete, onArchive, selectedArea, 
       try {
         let persisted: any = null;
         if (typeof window !== "undefined") {
-          const rawDraft = window.localStorage.getItem(draftKey);
+          const rawDraft = privateLocalStorage.getItem(draftKey);
           if (rawDraft) persisted = JSON.parse(rawDraft);
         }
         const draft = isNonEmptyDraft(externalDraft) ? externalDraft : persisted;
@@ -233,7 +234,7 @@ export function EstablishmentForm({ onSaved, onDelete, onArchive, selectedArea, 
       // Only persist non-empty drafts to avoid clearing prefills
       if (isNonEmptyDraft(latestDraftRef.current) && typeof window !== "undefined") {
         try {
-          window.localStorage.setItem(draftKey, JSON.stringify(latestDraftRef.current));
+          privateLocalStorage.setItem(draftKey, JSON.stringify(latestDraftRef.current));
         } catch {}
       }
     }, 150);
@@ -268,7 +269,7 @@ export function EstablishmentForm({ onSaved, onDelete, onArchive, selectedArea, 
       if (isEditing) return;
       if (latestDraftRef.current && typeof window !== "undefined") {
         try {
-          window.localStorage.setItem(draftKey, JSON.stringify(latestDraftRef.current));
+          privateLocalStorage.setItem(draftKey, JSON.stringify(latestDraftRef.current));
         } catch {}
       }
     };
@@ -393,7 +394,7 @@ export function EstablishmentForm({ onSaved, onDelete, onArchive, selectedArea, 
         // Clear draft after successful save (localStorage) and invalidate establishments cache (left in IndexedDB)
         try { 
           if (typeof window !== "undefined") {
-            window.localStorage.removeItem(draftKey);
+            privateLocalStorage.removeItem(draftKey);
           }
         } catch {}
         // For new entries, reset the form and reapply active filters prefill (from localStorage)
@@ -410,7 +411,7 @@ export function EstablishmentForm({ onSaved, onDelete, onArchive, selectedArea, 
           draftAppliedRef.current = false;
           try {
             if (typeof window !== "undefined") {
-              const raw = window.localStorage.getItem("business:filters:establishments");
+              const raw = privateLocalStorage.getItem("business:filters:establishments");
               if (raw) {
                 const filters = JSON.parse(raw) as any;
                 if (Array.isArray(filters.areas) && filters.areas.length > 0) {

@@ -88,7 +88,7 @@ export async function upsertDailyRecord(input: Omit<DailyRecord, "id"> & { id?: 
     return rec;
   } catch (e: any) {
     if (isOfflineLikeError(e)) {
-      await outboxEnqueue({ type: "upsert_daily", payload });
+      await outboxEnqueue({ type: "upsert_daily", payload }, payload.user_id);
       await cacheSet(`daily:${payload.user_id}:${payload.date}`, payload);
       const month = payload.date.slice(0, 7);
       const key = `daily:${payload.user_id}:month:${month}`;
@@ -172,7 +172,7 @@ export async function deleteDailyRecord(userId: string, date: string) {
   } catch (e: any) {
     if (isOfflineLikeError(e)) {
       // queue offline delete
-      await outboxEnqueue({ type: "delete_daily", payload: { user_id: userId, date } });
+      await outboxEnqueue({ type: "delete_daily", payload: { user_id: userId, date } }, userId);
     } else {
       throw new Error(normalizeDailyRecordWriteError(e));
     }
