@@ -44,14 +44,21 @@
   display: none;
 }
 
+:root {
+  --pwa-page-surface: var(--app-page-light);
+  color-scheme: light;
+}
+
+:root.dark {
+  --pwa-page-surface: var(--app-page-dark);
+  color-scheme: dark;
+}
+
 @media (display-mode: standalone) {
   @supports (-webkit-touch-callout: none) {
-    :root {
-      --pwa-page-surface: var(--app-page-light);
-    }
-
-    :root.dark {
-      --pwa-page-surface: var(--app-page-dark);
+    /* Modern iOS can use the page surface when it owns the status-bar area. */
+    html, body {
+      background-color: var(--pwa-page-surface);
     }
 
     .pwa-top-surface {
@@ -340,11 +347,6 @@ body.has-device-safe-top {
 
 /* Prevent viewport changes from affecting fixed elements */
 @media (max-width: 768px) {
-  html.dark,
-  html.dark body {
-    background-color: #24231f;
-  }
-
   /* Ensure fixed elements stay fixed regardless of viewport changes */
   .fixed-navbar, nav[class*="fixed"], header[class*="sticky"] {
     position: fixed !important;

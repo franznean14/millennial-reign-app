@@ -50,6 +50,7 @@ export default function RootLayout({
       <head>
         {/* Leave status-bar style to WebKit; black-translucent forces the soft edge on Home Screen apps. */}
         <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="theme-color" content={studyBibleLightPalette.page} suppressHydrationWarning />
         <meta name="apple-mobile-web-app-title" content="CONG" />
         <meta name="mobile-web-app-capable" content="yes" />
       </head>
@@ -75,8 +76,4 @@ export const viewport: Viewport = {
   maximumScale: 1,
   userScalable: false,
   viewportFit: "cover",
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: studyBibleLightPalette.page },
-    { media: "(prefers-color-scheme: dark)", color: studyBibleDarkPalette.page },
-  ],
 };
