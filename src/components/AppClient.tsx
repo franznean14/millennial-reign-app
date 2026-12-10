@@ -1373,6 +1373,7 @@ export function AppClient() {
           userId={userId}
           portaledControls={portaledControls}
           businessTab={businessTab}
+          onShowEstablishmentList={() => setBusinessTab("establishments")}
           filters={filters}
           setFilters={setFilters}
           filtersModalOpen={filtersModalOpen}

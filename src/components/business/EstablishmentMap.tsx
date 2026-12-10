@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useEffect, useLayoutEffect, useMemo, useState, useRef, useCallback, type JSX } from "react";
 import type { FeatureCollection, Feature, Geometry, Point } from "geojson";
 import type { MapLayerMouseEvent, StyleSpecification, GeoJSONSource } from "maplibre-gl";
@@ -13,16 +14,27 @@ import MapGl, {
 } from "@vis.gl/react-maplibre";
 
 import type { MapRef } from "@vis.gl/react-maplibre";
+import type { ErrorEvent, ViewStateChangeEvent } from "@vis.gl/react-maplibre";
 import { EstablishmentWithDetails } from "@/lib/db/business";
 import { STATUS_HIERARCHY, getStatusTextColor, getBestStatus } from "@/lib/utils/status-hierarchy";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { MapPin } from "lucide-react";
 import {
   ensureEstablishmentLabelBackgroundImages,
   establishmentLabelBgImageId,
 } from "@/lib/map/establishment-label-bg";
+
+import {
+  boundsForPositions, cartoTileUrl, DEFAULT_MAP_VIEW, hasMapPosition, isMapViewport,
+  MAP_ATTRIBUTION, MAP_MAX_NATIVE_ZOOM, type MapViewport,
+} from "@/lib/map/establishment-viewport";
+
+const EstablishmentRasterMap = dynamic(
+  () => import("./EstablishmentRasterMap").then((module) => module.EstablishmentRasterMap),
+  { ssr: false, loading: () => <p role="status" className="grid h-full place-items-center">Loading basic map…</p> }
+);
+const FIT_OPTIONS = { padding: { top: 24, bottom: 80, left: 16, right: 16 }, maxZoom: 18 };
 
 const PERSONAL_TERRITORY_STATUS = "personal_territory";
 
@@ -122,18 +134,6 @@ function withAlpha(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-function getSecondaryStatusesForDots(establishment: EstablishmentWithDetails, primaryStatus: string): string[] {
-  const statuses = establishment.statuses || [];
-  if (!statuses.length) return [];
-  if (primaryStatus === PERSONAL_TERRITORY_STATUS) return statuses;
-  return statuses.filter((s) => s !== primaryStatus);
-}
-
-function cartoTiles(isDark: boolean): string[] {
-  const path = isDark ? "dark_all" : "light_all";
-  return ["a", "b", "c", "d"].map((s) => `https://${s}.basemaps.cartocdn.com/${path}/{z}/{x}/{y}{r}.png`);
-}
-
 function createBaseRasterStyle(isDark: boolean): StyleSpecification {
   return {
     version: 8,
@@ -141,8 +141,10 @@ function createBaseRasterStyle(isDark: boolean): StyleSpecification {
     sources: {
       carto: {
         type: "raster",
-        tiles: cartoTiles(isDark),
+        tiles: [cartoTileUrl(isDark)],
         tileSize: 256,
+        maxzoom: MAP_MAX_NATIVE_ZOOM,
+        attribution: MAP_ATTRIBUTION,
       },
     },
     layers: [
@@ -151,7 +153,6 @@ function createBaseRasterStyle(isDark: boolean): StyleSpecification {
         type: "raster",
         source: "carto",
         minzoom: 0,
-        maxzoom: 22,
         paint: isDark
           ? {
               /** Dark + crisp: Carto dark is lifted badly at high brightness-min — keep mids low, cap highs, punch contrast */
@@ -318,7 +319,8 @@ export interface EstablishmentMapProps {
   onEstablishmentClick?: (establishment: EstablishmentWithDetails) => void;
   selectedEstablishmentId?: string;
   initialView?: { center: [number, number]; zoom: number };
-  onViewChange?: (view: { center: [number, number]; zoom: number }) => void;
+  onViewChange?: (view: MapViewport) => void;
+  onBackToList?: () => void;
   className?: string;
   currentUserId?: string | null;
   /** When set, matching establishments show an open-pool to-do ring on the pin. */
@@ -331,21 +333,23 @@ export function EstablishmentMap({
   selectedEstablishmentId,
   initialView,
   onViewChange,
+  onBackToList,
   className = "",
   openPoolEstablishmentIds,
 }: EstablishmentMapProps) {
   const mapRef = useRef<MapRef | null>(null);
-  const hasInitiallyFittedRef = useRef(false);
-  const [isClient, setIsClient] = useState(false);
-  const [isDarkMode, setIsDarkMode] = useState(false);
+  const [isDarkMode, setIsDarkMode] = useState(() =>
+    typeof document !== "undefined" && document.documentElement.classList.contains("dark")
+  );
   const [mapInstanceReady, setMapInstanceReady] = useState(false);
+  const [basicMode, setBasicMode] = useState<{ camera?: MapViewport } | null>(null);
+  const [slowLoad, setSlowLoad] = useState(false);
+  const hasInitiallyFittedRef = useRef(false);
+  const userMovedRef = useRef(false);
+  const latestCamera = useRef<MapViewport | undefined>(isMapViewport(initialView) ? initialView : undefined);
 
   useEffect(() => {
-    setIsClient(true);
-
-    const checkTheme = () => {
-      setIsDarkMode(document.documentElement.classList.contains("dark"));
-    };
+    const checkTheme = () => setIsDarkMode(document.documentElement.classList.contains("dark"));
     checkTheme();
     const observer = new MutationObserver(checkTheme);
     observer.observe(document.documentElement, {
@@ -355,10 +359,24 @@ export function EstablishmentMap({
     return () => observer.disconnect();
   }, []);
 
+  const openBasicMap = useCallback(() => setBasicMode({ camera: latestCamera.current }), []);
+
+  useEffect(() => {
+    if (mapInstanceReady || basicMode) return;
+    const timer = window.setTimeout(() => setSlowLoad(true), 8000);
+    return () => window.clearTimeout(timer);
+  }, [mapInstanceReady, basicMode]);
+
   const establishmentsWithCoords = useMemo(
-    () => establishments.filter((est) => est.lat != null && est.lng != null && !Number.isNaN(est.lat!) && !Number.isNaN(est.lng!)),
+    () => establishments.filter(hasMapPosition),
     [establishments]
   );
+  const visibleBounds = useMemo(() => boundsForPositions(establishmentsWithCoords), [establishmentsWithCoords]);
+  const [firstView] = useState(() => ({
+    camera: isMapViewport(initialView) ? initialView : DEFAULT_MAP_VIEW,
+    bounds: isMapViewport(initialView) ? null : visibleBounds,
+    needsFit: !isMapViewport(initialView) && !visibleBounds,
+  }));
 
   const establishmentLookup = useMemo(() => {
     const m = new Map<string | null | undefined, EstablishmentWithDetails>();
@@ -431,9 +449,6 @@ export function EstablishmentMap({
     });
   }, [groupedEstablishmentsByStatus, selectedEstablishmentId, openPoolEstablishmentIds]);
 
-  const statusBundlesRef = useRef(statusGeoJsonBundles);
-  statusBundlesRef.current = statusGeoJsonBundles;
-
   const interactiveLayerIds = useMemo(
     (): string[] =>
       statusGeoJsonBundles.flatMap(({ clusterLayerId, unclusteredLayerId, unclusteredLabelLayerId }) => [
@@ -451,63 +466,52 @@ export function EstablishmentMap({
     return { lng: est.lng, lat: est.lat };
   }, [establishmentsWithCoords, selectedEstablishmentId]);
 
-  const mapCenterLngLat = useMemo(() => {
-    if (establishmentsWithCoords.length === 0) {
-      return { lat: 14.5995, lng: 120.9842 };
-    }
-    const avgLat = establishmentsWithCoords.reduce((sum, est) => sum + est.lat!, 0) / establishmentsWithCoords.length;
-    const avgLng = establishmentsWithCoords.reduce((sum, est) => sum + est.lng!, 0) / establishmentsWithCoords.length;
-    return { lat: avgLat, lng: avgLng };
-  }, [establishmentsWithCoords]);
-
   const mapStyleSpec = useMemo(() => createBaseRasterStyle(isDarkMode), [isDarkMode]);
 
-  const defaultZoom = establishmentsWithCoords.length > 0 ? 14 : 13;
-  const initialLng = initialView?.center?.[1] ?? mapCenterLngLat.lng;
-  const initialLat = initialView?.center?.[0] ?? mapCenterLngLat.lat;
-  const initialZoom = initialView?.zoom ?? defaultZoom;
-
-  const fitEstablishmentsBounds = useCallback(() => {
-    const mapInstance = mapRef.current?.getMap();
-    if (!mapInstance || establishmentsWithCoords.length === 0) return;
-
-    const lats = establishmentsWithCoords.map((e) => e.lat!);
-    const lngs = establishmentsWithCoords.map((e) => e.lng!);
-    const south = Math.min(...lats);
-    const north = Math.max(...lats);
-    const west = Math.min(...lngs);
-    const east = Math.max(...lngs);
-
-    const latPadding = Math.max((north - south) * 0.15, 0.001);
-    const lngPadding = Math.max((east - west) * 0.15, 0.001);
-
-    mapInstance.fitBounds(
-      [
-        [west - lngPadding, south - latPadding],
-        [east + lngPadding, north + latPadding],
-      ],
-      { padding: { top: 24, bottom: 80, left: 16, right: 16 }, maxZoom: 18, duration: 0 }
-    );
-  }, [establishmentsWithCoords]);
+  const handleMoveEnd = useCallback((event: ViewStateChangeEvent) => {
+    const { latitude, longitude, zoom } = event.viewState;
+    const view: MapViewport = { center: [latitude, longitude], zoom };
+    latestCamera.current = view;
+    onViewChange?.(view);
+  }, [onViewChange]);
 
   const handleMapLoad = useCallback(() => {
-    const m = mapRef.current?.getMap() ?? null;
-    if (m) {
-      ensureEstablishmentLabelBackgroundImages(
-        m,
-        statusBundlesRef.current.map((b) => ({
-          segment: b.segment,
-          fillCss: withAlpha(b.colorHex, 0.88),
-          strokeCss: withAlpha("#1c1921", 0.92),
-        }))
-      );
+    const map = mapRef.current?.getMap();
+    if (!map) return;
+    setMapInstanceReady(true);
+    if (!firstView.needsFit) {
+      const { lat, lng } = map.getCenter();
+      const view: MapViewport = { center: [lat, lng], zoom: map.getZoom() };
+      latestCamera.current = view;
+      onViewChange?.(view);
     }
-    setMapInstanceReady(!!m);
-    if (m && !initialView && establishmentsWithCoords.length > 0 && !hasInitiallyFittedRef.current) {
-      hasInitiallyFittedRef.current = true;
-      fitEstablishmentsBounds();
+  }, [firstView.needsFit, onViewChange]);
+
+  // If pins weren't cached, the first response can arrive after WebGL loads.
+  // Fit exactly once when they do, but never fight a user who has started moving.
+  useEffect(() => {
+    if (!mapInstanceReady || !firstView.needsFit || !visibleBounds || hasInitiallyFittedRef.current || userMovedRef.current) {
+      return;
     }
-  }, [initialView, establishmentsWithCoords.length, fitEstablishmentsBounds]);
+    const map = mapRef.current?.getMap();
+    if (!map) return;
+    hasInitiallyFittedRef.current = true;
+    map.fitBounds(visibleBounds, { ...FIT_OPTIONS, duration: 0 });
+  }, [firstView.needsFit, mapInstanceReady, visibleBounds]);
+
+  const handleMapError = useCallback((event: ErrorEvent) => {
+    // react-maplibre reports constructor errors with a null target.
+    // A failed individual tile/glyph must not remount a live map.
+    if (!event.target) openBasicMap();
+  }, [openBasicMap]);
+
+  useEffect(() => {
+    if (!mapInstanceReady) return;
+    const map = mapRef.current?.getMap();
+    if (!map) return;
+    map.on("webglcontextlost", openBasicMap);
+    return () => { map.off("webglcontextlost", openBasicMap); };
+  }, [mapInstanceReady, openBasicMap]);
 
   const handleClusterClick = useCallback(
     async (sourceId: string, geography: Geometry, clusterId: number) => {
@@ -563,28 +567,8 @@ export function EstablishmentMap({
     [establishmentLookup, handleClusterClick, onEstablishmentClick, statusGeoJsonBundles]
   );
 
-  const handleMoveZoomEnd = useCallback(() => {
-    if (!onViewChange) return;
-    const raw = mapRef.current?.getMap();
-    if (!raw) return;
-    const c = raw.getCenter();
-    onViewChange({ center: [c.lat, c.lng], zoom: raw.getZoom() });
-  }, [onViewChange]);
-
-  useEffect(() => {
-    const rawMap = mapRef.current?.getMap();
-    if (!rawMap || !onViewChange || !mapInstanceReady) return;
-    handleMoveZoomEnd();
-    rawMap.on("moveend", handleMoveZoomEnd);
-    rawMap.on("zoomend", handleMoveZoomEnd);
-    return () => {
-      rawMap.off("moveend", handleMoveZoomEnd);
-      rawMap.off("zoomend", handleMoveZoomEnd);
-    };
-  }, [handleMoveZoomEnd, onViewChange, mapInstanceReady]);
-
   useLayoutEffect(() => {
-    if (!isClient || !mapInstanceReady) {
+    if (!mapInstanceReady) {
       return;
     }
     const map = mapRef.current?.getMap();
@@ -599,16 +583,23 @@ export function EstablishmentMap({
         strokeCss: withAlpha("#1c1921", 0.92),
       }))
     );
-  }, [isClient, mapInstanceReady, statusGeoJsonBundles]);
+  }, [mapInstanceReady, statusGeoJsonBundles]);
 
-  if (!isClient) {
+  if (basicMode) {
     return (
-      <div className={`w-full h-full bg-muted flex items-center justify-center ${className}`}>
-        <div className="text-center">
-          <MapPin className="h-8 w-8 mx-auto mb-2 text-muted-foreground" />
-          <p className="text-sm text-muted-foreground">Loading map…</p>
-        </div>
-      </div>
+      <EstablishmentRasterMap
+        pins={establishmentsWithCoords.map((data) => {
+          const color = getStatusColorValue(getEstablishmentPrimaryStatus(data));
+          const ring = selectedEstablishmentId === data.id ? "#fffaff"
+            : data.id && openPoolEstablishmentIds?.has(data.id) ? OPEN_POOL_TODO_MAP_STROKE : color;
+          return { data, color, ring };
+        })}
+        initialView={basicMode.camera}
+        dark={isDarkMode}
+        onViewChange={onViewChange}
+        onPinClick={onEstablishmentClick}
+        onBackToList={onBackToList}
+      />
     );
   }
 
@@ -620,15 +611,19 @@ export function EstablishmentMap({
         reuseMaps={false}
         mapStyle={mapStyleSpec}
         initialViewState={{
-          longitude: initialLng,
-          latitude: initialLat,
-          zoom: initialZoom,
+          longitude: firstView.camera.center[1],
+          latitude: firstView.camera.center[0],
+          zoom: firstView.camera.zoom,
+          ...(firstView.bounds ? { bounds: firstView.bounds, fitBoundsOptions: FIT_OPTIONS } : {}),
         }}
         maxZoom={22}
-        attributionControl={false}
+        attributionControl={{ compact: true }}
         interactiveLayerIds={interactiveLayerIds}
         onClick={handleMapClick}
         onLoad={handleMapLoad}
+        onError={handleMapError}
+        onMoveStart={(event) => { if (event.originalEvent) userMovedRef.current = true; }}
+        onMoveEnd={handleMoveEnd}
         style={{ height: "100%", width: "100%" }}
         cursor="grab"
       >
@@ -792,6 +787,19 @@ export function EstablishmentMap({
           </Marker>
         ) : null}
       </MapGl>
+      {!mapInstanceReady ? (
+        <div className="pointer-events-none absolute inset-0 z-[2] grid place-items-center">
+          <div className="pointer-events-auto rounded-lg border bg-background/95 px-4 py-3 text-sm shadow-sm">
+            <p role="status">{slowLoad ? "Map is taking longer than usual." : "Loading map…"}</p>
+            {slowLoad ? (
+              <div className="mt-2 flex gap-3">
+                <button type="button" className="underline" onClick={openBasicMap}>Open basic map</button>
+                {onBackToList ? <button type="button" className="underline" onClick={onBackToList}>List view</button> : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

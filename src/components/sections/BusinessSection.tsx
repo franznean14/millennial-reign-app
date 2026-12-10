@@ -42,7 +42,7 @@ const ContactDetails = dynamic(
 );
 const EstablishmentMap = dynamic(
   () => import("@/components/business/EstablishmentMap").then((m) => m.EstablishmentMap),
-  { ssr: false }
+  { ssr: false, loading: () => <p role="status" className="grid h-full place-items-center">Loading map…</p> }
 );
 const BusinessFiltersForm = dynamic(
   () => import("@/components/business/BusinessFiltersForm").then((m) => m.BusinessFiltersForm),
@@ -64,6 +64,7 @@ export interface BusinessSectionProps {
   userId: string | null;
   portaledControls: ReactNode;
   businessTab: BusinessTab;
+  onShowEstablishmentList: () => void;
   filters: BusinessFiltersState;
   setFilters: Dispatch<SetStateAction<BusinessFiltersState>>;
   filtersModalOpen: boolean;
@@ -126,6 +127,7 @@ export function BusinessSection({
   userId,
   portaledControls,
   businessTab,
+  onShowEstablishmentList,
   filters,
   setFilters,
   filtersModalOpen,
@@ -164,7 +166,11 @@ export function BusinessSection({
   canManagePersonalTerritoryOwner = false,
 }: BusinessSectionProps) {
   const [lastMapSelectedEstablishmentId, setLastMapSelectedEstablishmentId] = useState<string | undefined>(undefined);
-  const [mapViewState, setMapViewState] = useState<MapViewState | null>(null);
+  const [mapViewState, setMapViewState] = useState<MapViewState>();
+  const rememberMapView = useCallback((view: MapViewState) => {
+    setMapViewState((previous) => previous?.zoom === view.zoom
+      && previous.center[0] === view.center[0] && previous.center[1] === view.center[1] ? previous : view);
+  }, []);
   const [businessEditSheet, setBusinessEditSheet] = useState<BusinessEditSheet>(null);
   const isTabletUp = useMediaQuery("(min-width: 768px)");
   /** Phone: list/map stays visible; establishment/contact details open in bottom drawers. */
@@ -486,26 +492,19 @@ export function BusinessSection({
                 />
               </motion.div>
             ) : (
-              <motion.div
-                key="establishment-map"
-                initial={{ opacity: 0.85, x: -12, scale: 1.01, filter: "blur(4px)" }}
-                animate={{ opacity: 1, x: 0, scale: 1, filter: "blur(0px)" }}
-                exit={{ opacity: 0, x: -20, scale: 0.985, filter: "blur(6px)" }}
-                transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
-                className="w-full h-full"
-                style={{ height: "100%" }}
-              >
+              <div key="establishment-map" className="h-full w-full">
                 <EstablishmentMap
                   establishments={filteredEstablishments}
                   onEstablishmentClick={(establishment) => handleSelectEstablishment(establishment, "map")}
                   selectedEstablishmentId={lastMapSelectedEstablishmentId}
-                  initialView={mapViewState ?? undefined}
-                  onViewChange={setMapViewState}
+                  initialView={mapViewState}
+                  onViewChange={rememberMapView}
+                  onBackToList={onShowEstablishmentList}
                   className="h-full"
                   currentUserId={userId}
                   openPoolEstablishmentIds={myOpenTodoTargets.openPoolEstablishmentIds}
                 />
-              </motion.div>
+              </div>
             )}
           </AnimatePresence>
         </motion.div>
