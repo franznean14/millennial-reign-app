@@ -31,5 +31,5 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: node --test scripts/offline-sync.test.cjs scripts/map-viewport.test.cjs scripts/app-theme.test.cjs
+      - run: node --test scripts/offline-sync.test.cjs scripts/map-viewport.test.cjs scripts/app-theme.test.cjs scripts/elder-permission-refresh.test.mjs
       - run: npm run build
