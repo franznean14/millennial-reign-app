@@ -38,6 +38,36 @@
   }
 }
 
+/* iOS Home Screen status color is sampled from a real top-edge fixed surface.
+   Keep its paint independent of the animated/portaled controls underneath. */
+.pwa-top-surface {
+  display: none;
+}
+
+@media (display-mode: standalone) {
+  @supports (-webkit-touch-callout: none) {
+    :root {
+      --pwa-page-surface: var(--app-page-light);
+    }
+
+    :root.dark {
+      --pwa-page-surface: var(--app-page-dark);
+    }
+
+    .pwa-top-surface {
+      display: block;
+      position: fixed;
+      inset: 0 0 auto;
+      /* Keep a sampleable edge even when iOS reserves the status bar and reports a 0px inset. */
+      height: calc(max(env(safe-area-inset-top, 0px), var(--device-safe-top, 0px)) + 14px);
+      /* Above scrolling content, below portal controls and modal overlays. A hit-testable
+         surface also survives WebKit retrying past transparent pointer-events-none portals. */
+      z-index: 190;
+      background-color: var(--pwa-page-surface);
+    }
+  }
+}
+
 /* Ensure proper viewport handling in PWA mode */
 html {
   height: 100%;

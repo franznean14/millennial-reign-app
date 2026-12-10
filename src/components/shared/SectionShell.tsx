@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { motion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 import { cn } from "@/lib/utils";
 
 interface SectionShellProps {
@@ -11,13 +11,14 @@ interface SectionShellProps {
 }
 
 export function SectionShell({ children, className, motionKey }: SectionShellProps) {
+  const reduceMotion = useReducedMotion();
+
   return (
     <motion.div
       key={motionKey}
-      initial={{ opacity: 0, filter: "blur(6px)" }}
-      animate={{ opacity: 1, filter: "blur(0px)" }}
-      exit={{ opacity: 0, filter: "blur(6px)" }}
-      transition={{ duration: 0.3 }}
+      initial={reduceMotion ? false : { opacity: 0.96 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: reduceMotion ? 0 : 0.12 }}
       className={cn(className)}
     >
       {children}

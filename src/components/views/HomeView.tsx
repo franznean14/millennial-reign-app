@@ -7,8 +7,28 @@ import { HomeTodoCard } from "@/components/home/HomeTodoCard";
 import { UpcomingEvents } from "@/components/home/UpcomingEvents";
 import { useSPA } from "@/components/SPAProvider";
 import { cn } from "@/lib/utils";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import type { VisitRecord } from "@/lib/utils/visit-history";
+
+const homeTabletQuery = "(min-width: 768px)";
+const homeWideQuery = "(min-width: 1280px)";
+
+function subscribeToHomeViewport(onChange: () => void) {
+  const queries = [window.matchMedia(homeTabletQuery), window.matchMedia(homeWideQuery)];
+  for (const query of queries) query.addEventListener("change", onChange);
+  return () => {
+    for (const query of queries) query.removeEventListener("change", onChange);
+  };
+}
+
+function getHomeViewport() {
+  if (window.matchMedia(homeWideQuery).matches) return "wide";
+  return window.matchMedia(homeTabletQuery).matches ? "tablet" : "phone";
+}
+
+function getServerHomeViewport(): ReturnType<typeof getHomeViewport> {
+  return "phone";
+}
 
 function getHomeDateRanges() {
   // Calculate date ranges based on current date
@@ -65,62 +85,59 @@ export function HomeView({
   const showBwi = userPermissions.showBusiness;
 
   const [dateRanges] = useState(getHomeDateRanges);
+  // Read the actual viewport on the first client render. CSS-hidden copies would
+  // still mount, load data and subscribe to realtime.
+  const viewport = useSyncExternalStore(
+    subscribeToHomeViewport,
+    getHomeViewport,
+    getServerHomeViewport,
+  );
+  const isTabletUp = viewport !== "phone";
+  const fabBridgeLayout = viewport === "wide" ? "xlAndUp" : "belowXl";
+  const Summary = isTabletUp ? DesktopHomeSummary : HomeSummary;
+
+  // Keep the stateful Calls and To-Do cards mounted when their order changes.
+  const calls = showBwi ? (
+    <CallHistory
+      key="calls"
+      userId={userId}
+      onVisitClick={onVisitClick}
+      onNavigateToBusinessWithStatus={onNavigateToBusinessWithStatus}
+      bwiAreaFilter={bwiAreaFilter}
+      onBwiAreaChange={onBwiAreaChange}
+      fabBridgeLayout={fabBridgeLayout}
+      presentation={isTabletUp ? "calls" : "tabs"}
+      className="min-w-0 md:h-full md:min-h-0"
+    />
+  ) : null;
+  const todos = (
+    <HomeTodoCard
+      key="todos"
+      userId={userId}
+      fabBridgeLayout={fabBridgeLayout}
+      onNavigateToTodoCall={onNavigateToTodoCall}
+      className="min-w-0 md:h-full md:min-h-0"
+      headerVariant={isTabletUp ? "bar" : undefined}
+    />
+  );
 
   return (
     <div className="space-y-4 md:space-y-5 w-full max-w-full overflow-x-hidden">
       {homeTab === "summary" ? (
-      <div>
-        {/* Mobile: keep the existing stacked layout and combined BWI/Calls tabs. */}
-        <div className="flex flex-col gap-4 md:hidden">
-          <div className="min-w-0">
-            <HomeSummary
-              userId={userId}
-              monthStart={dateRanges.monthStart}
-              nextMonthStart={dateRanges.nextMonthStart}
-              serviceYearStart={dateRanges.serviceYearStart}
-              serviceYearEnd={dateRanges.serviceYearEnd}
-              onNavigateToCongregation={onNavigateToCongregation}
-            />
-          </div>
-          {showBwi ? (
-            <div className="min-w-0">
-              <CallHistory
-                userId={userId}
-                onVisitClick={onVisitClick}
-                onNavigateToBusinessWithStatus={onNavigateToBusinessWithStatus}
-                bwiAreaFilter={bwiAreaFilter}
-                onBwiAreaChange={onBwiAreaChange}
-                fabBridgeLayout="belowXl"
-              />
-            </div>
-          ) : null}
-          <div className="min-w-0">
-            <HomeTodoCard
-              userId={userId}
-              fabBridgeLayout="belowXl"
-              onNavigateToTodoCall={onNavigateToTodoCall}
-            />
-          </div>
-        </div>
-
-        {/* Tablet / iPad: separate BWI summary from Calls; stack To-Do and Calls evenly on the right. */}
         <div
           className={cn(
-            "hidden md:grid md:items-start md:gap-4",
+            "flex flex-col gap-4 md:grid md:items-start",
             showBwi ? "md:grid-cols-3" : "md:grid-cols-2"
           )}
         >
           <div className="min-w-0 min-h-0">
-            <DesktopHomeSummary
+            <Summary
               userId={userId}
-              monthStart={dateRanges.monthStart}
-              nextMonthStart={dateRanges.nextMonthStart}
-              serviceYearStart={dateRanges.serviceYearStart}
-              serviceYearEnd={dateRanges.serviceYearEnd}
+              {...dateRanges}
               onNavigateToCongregation={onNavigateToCongregation}
             />
           </div>
-          {showBwi ? (
+          {showBwi && isTabletUp ? (
             <div className="min-w-0 min-h-0">
               <CallHistory
                 userId={userId}
@@ -134,32 +151,13 @@ export function HomeView({
           ) : null}
           <div
             className={cn(
-              "grid min-w-0 min-h-0 gap-4 md:h-[calc(100lvh-max(env(safe-area-inset-top),var(--device-safe-top,0px))-224px)] md:min-h-[480px]",
-              showBwi ? "grid-rows-2" : "grid-rows-1"
+              "flex min-w-0 min-h-0 flex-col gap-4 md:grid md:h-[calc(100lvh-max(env(safe-area-inset-top),var(--device-safe-top,0px))-224px)] md:min-h-[480px]",
+              showBwi ? "md:grid-rows-2" : "md:grid-rows-1"
             )}
           >
-            <HomeTodoCard
-              userId={userId}
-              fabBridgeLayout="xlAndUp"
-              onNavigateToTodoCall={onNavigateToTodoCall}
-              className="h-full min-h-0"
-              headerVariant="bar"
-            />
-            {showBwi ? (
-              <CallHistory
-                userId={userId}
-                onVisitClick={onVisitClick}
-                onNavigateToBusinessWithStatus={onNavigateToBusinessWithStatus}
-                bwiAreaFilter={bwiAreaFilter}
-                onBwiAreaChange={onBwiAreaChange}
-                fabBridgeLayout="xlAndUp"
-                presentation="calls"
-                className="h-full min-h-0"
-              />
-            ) : null}
+            {isTabletUp ? [todos, calls] : [calls, todos]}
           </div>
         </div>
-      </div>
       ) : null}
 
       {homeTab === "events" ? (

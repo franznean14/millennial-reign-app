@@ -85,24 +85,31 @@ export async function cacheGet<T = any>(key: string): Promise<T | null> {
   });
 }
 
-export async function cacheSet(key: string, value: any): Promise<void> {
-  return enqueueWrite(
-    () =>
-      new Promise((resolve, reject) => {
-        void ensureDb().then(
-          (db) => {
-            const tx = db.transaction(CACHE_STORE, "readwrite");
-            tx.onerror = () => reject(tx.error ?? new Error("cacheSet transaction failed"));
-            tx.onabort = () => reject(tx.error ?? new Error("cacheSet transaction aborted"));
-            tx.oncomplete = () => resolve();
-            const store = tx.objectStore(CACHE_STORE);
-            const req = store.put(value, key);
-            req.onerror = () => reject(req.error ?? tx.error);
-          },
-          reject
-        );
-      })
-  );
+export async function cacheSet(key: string, value: unknown): Promise<void> {
+  return cacheSetMany([[key, value]]);
+}
+
+/** Commit a hydration snapshot in one queued IndexedDB transaction. */
+export async function cacheSetMany(entries: ReadonlyArray<readonly [string, unknown]>): Promise<void> {
+  if (entries.length === 0) return;
+
+  return enqueueWrite(async () => {
+    const db = await ensureDb();
+    return new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(CACHE_STORE, "readwrite");
+      tx.onerror = () => reject(tx.error ?? new Error("cache write transaction failed"));
+      tx.onabort = () => reject(tx.error ?? new Error("cache write transaction aborted"));
+      tx.oncomplete = () => resolve();
+      const store = tx.objectStore(CACHE_STORE);
+      try {
+        for (const [key, value] of entries) store.put(value, key);
+      } catch (error) {
+        // A synchronous put failure must not commit the earlier entries.
+        tx.abort();
+        reject(error);
+      }
+    });
+  });
 }
 
 export async function cacheDelete(key: string): Promise<void> {

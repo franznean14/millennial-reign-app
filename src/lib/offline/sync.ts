@@ -1,6 +1,6 @@
 "use client";
 
-import { cacheGet, cacheSet, outboxReadAll, outboxRemove } from "./store";
+import { cacheGet, cacheSet, cacheSetMany, outboxReadAll, outboxRemove } from "./store";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { normalizeDailyHours } from "@/lib/db/dailyRecords";
 
@@ -231,7 +231,6 @@ export function initOfflineSync() {
         const ddStr = String(dd).padStart(2, "0");
         return `${yy}-${mm}-${ddStr}`;
       };
-      const monthStart = ymd(y, m, 1);
       const serviceYearStart = m >= 8 ? ymd(y, 8, 1) : ymd(y - 1, 8, 1);
       const serviceYearEnd = m >= 8 ? ymd(y + 1, 8, 1) : ymd(y, 8, 1);
 
@@ -247,9 +246,10 @@ export function initOfflineSync() {
       const list = (data ?? []) as any[];
 
       // Populate day cache and month caches
+      const entries: Array<readonly [string, unknown]> = [];
       const monthMap = new Map<string, any[]>();
       for (const rec of list) {
-        await cacheSet(`daily:${rec.user_id}:${rec.date}`, rec);
+        entries.push([`daily:${rec.user_id}:${rec.date}`, rec]);
         const mk = String(rec.date).slice(0, 7);
         const arr = monthMap.get(mk) ?? [];
         arr.push(rec);
@@ -257,8 +257,9 @@ export function initOfflineSync() {
       }
       for (const [mk, arr] of monthMap.entries()) {
         arr.sort((a, b) => a.date.localeCompare(b.date));
-        await cacheSet(`daily:${userId}:month:${mk}`, arr);
+        entries.push([`daily:${userId}:month:${mk}`, arr]);
       }
+      await cacheSetMany(entries);
 
       // Notify UI to refresh from cache; no network fetch in listeners
       try {
@@ -267,25 +268,51 @@ export function initOfflineSync() {
     } catch {}
   };
 
-  const runOnlineTasks = () => {
-    if (!navigator.onLine) return;
-    // Fire in parallel
-    void flushOutbox();
-    void hydrateCache();
-    // Silence noisy cross-origin pings; origin ping is sufficient for UX
-    void pingOrigin();
+  let disposed = false;
+  let pending: ReturnType<typeof setTimeout> | undefined;
+  let running = false;
+  let reconnectQueued = false;
+
+  const runOnlineTasks = (reconnected = false) => {
+    if (disposed || !navigator.onLine) return;
+    if (running) {
+      // A real reconnect may recover a failed write; focus events alone need
+      // not start another full refresh while the current one is running.
+      reconnectQueued ||= reconnected;
+      return;
+    }
+    if (pending !== undefined) return;
+    // Leave initial rendering and foreground input a chance to paint first.
+    pending = setTimeout(async () => {
+      pending = undefined;
+      if (disposed || !navigator.onLine) return;
+      running = true;
+      void pingOrigin();
+      try {
+        // Refresh the snapshot after any queued writes, not in parallel.
+        await flushOutbox();
+        if (!disposed && navigator.onLine) await hydrateCache();
+      } finally {
+        running = false;
+        if (reconnectQueued) {
+          reconnectQueued = false;
+          runOnlineTasks();
+        }
+      }
+    }, 150);
   };
 
   const onOnline = () => {
     dispatchReachability(true, true, true);
-    runOnlineTasks();
+    runOnlineTasks(true);
   };
+  const onOffline = () => dispatchReachability(false, false, false);
   const onVisible = () => {
     if (document.visibilityState === "visible") runOnlineTasks();
   };
 
   window.addEventListener("online", onOnline);
-  window.addEventListener("offline", () => dispatchReachability(false, false, false));
+  window.addEventListener("offline", onOffline);
   document.addEventListener("visibilitychange", onVisible);
   // Kick once on load
   if (navigator.onLine) {
@@ -297,7 +324,10 @@ export function initOfflineSync() {
   }
 
   return () => {
+    disposed = true;
+    if (pending !== undefined) clearTimeout(pending);
     window.removeEventListener("online", onOnline);
+    window.removeEventListener("offline", onOffline);
     document.removeEventListener("visibilitychange", onVisible);
   };
 }

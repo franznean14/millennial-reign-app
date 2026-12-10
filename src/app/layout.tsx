@@ -1,10 +1,12 @@
 import type { Metadata, Viewport } from "next";
+import type { CSSProperties } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { AppChrome } from "@/components/AppChrome";
 import ThemeInit from "@/components/ThemeInit";
 import { SPAProvider } from "@/components/SPAProvider";
 import { SpeedInsights } from "@vercel/speed-insights/next";
+import { studyBibleDarkPalette, studyBibleLightPalette } from "@/lib/theme/study-bible-dark";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -33,25 +35,26 @@ export const metadata: Metadata = {
   },
 };
 
+const appPageColors = {
+  "--app-page-light": studyBibleLightPalette.page,
+  "--app-page-dark": studyBibleDarkPalette.page,
+} as CSSProperties;
+
 export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" style={appPageColors} suppressHydrationWarning>
       <head>
-        {/* Explicitly include manifest link to ensure it loads on all routes */}
-        <link rel="manifest" href="/manifest.webmanifest" />
-        <meta name="theme-color" content="#24231f" />
-        
-        {/* iOS PWA specific meta tags */}
+        {/* Leave status-bar style to WebKit; black-translucent forces the soft edge on Home Screen apps. */}
         <meta name="apple-mobile-web-app-capable" content="yes" />
-        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="apple-mobile-web-app-title" content="CONG" />
         <meta name="mobile-web-app-capable" content="yes" />
       </head>
       <body suppressHydrationWarning className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
+        <div className="pwa-top-surface" aria-hidden="true" />
         {/* FAB portal: fixed layer above sheets/dialogs; children use pointer-events-auto */}
         <div id="fab-root" className="pointer-events-none fixed inset-0 z-[100010]" />
         <ThemeInit />
@@ -72,4 +75,8 @@ export const viewport: Viewport = {
   maximumScale: 1,
   userScalable: false,
   viewportFit: "cover",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: studyBibleLightPalette.page },
+    { media: "(prefers-color-scheme: dark)", color: studyBibleDarkPalette.page },
+  ],
 };

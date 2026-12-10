@@ -13,7 +13,7 @@ const getSupabaseClient = async () => {
   }
   return getSupabaseClientOnce();
 };
-import { motion } from "motion/react";
+import { SectionShell } from "@/components/shared/SectionShell";
 import { toast } from "@/components/ui/sonner";
 import { LoginView } from "@/components/views/LoginView";
 import { MfaPasskeyGate } from "@/components/auth/MfaPasskeyGate";
@@ -1489,14 +1489,7 @@ export function AppClient() {
       return (
         <>
           <MfaPasskeyGate />
-          <motion.div
-            key="home"
-            initial={{ opacity: 0, filter: "blur(6px)" }}
-            animate={{ opacity: 1, filter: "blur(0px)" }}
-            exit={{ opacity: 0, filter: "blur(6px)" }}
-            transition={{ duration: 0.3 }}
-            className="space-y-6 pb-20" // Add bottom padding for navbar
-          >
+          <SectionShell motionKey="home-fallback" className="space-y-6 pb-20">
             <HomeSummary
               userId={userId}
               monthStart={dateRanges.monthStart}
@@ -1505,7 +1498,7 @@ export function AppClient() {
               serviceYearEnd={dateRanges.serviceYearEnd}
             />
             {unifiedFab}
-          </motion.div>
+          </SectionShell>
         </>
       );
   }

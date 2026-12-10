@@ -195,6 +195,13 @@ src/
 3. Configure authentication providers
 4. Set up storage buckets if needed
 
+## Continuous integration
+
+GitHub Actions runs the offline-sync regression tests and production build with
+Node 22 on pull requests and pushes to `main`. It uses placeholder Supabase
+values and does not deploy or apply migrations. Existing repo-wide lint and
+type-check errors are not gated by this workflow.
+
 ## 🚀 Deployment
 
 ### Vercel (Recommended)
