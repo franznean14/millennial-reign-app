@@ -440,12 +440,17 @@ export function AppClient() {
 
   // Wait for the boot check before rechecking; retry a failed read and recheck changed privileges.
   useEffect(() => {
-    if (!sessionHydrated || !userId) return;
+    if (!sessionHydrated) return;
     const checkedDuringBoot = bootElderCheck.current;
     bootElderCheck.current = null;
 
     let cancelled = false;
     const refreshIsElder = async () => {
+      if (!userId) {
+        setIsElderByServer(false);
+        setProfile((prev: any) => (prev && prev.__isElderServer !== false ? { ...prev, __isElderServer: false } : prev));
+        return;
+      }
       try {
         const next = await refreshElderPermission(userId, profilePrivileges, checkedDuringBoot, async () => {
           const supabase = await getSupabaseClient();
