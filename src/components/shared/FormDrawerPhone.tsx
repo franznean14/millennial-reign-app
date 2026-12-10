@@ -19,9 +19,9 @@ export function FormDrawerRoot({ repositionInputs: _ignored, ...props }: DrawerR
 type FormDrawerContentProps = DrawerContentProps & {
   /** Content-height sheet when keyboard closed (e.g. Field Service). */
   fitContent?: boolean;
-  /** Stack above another open bottom sheet without closing it. */
+  /** @deprecated Visual order follows portal mount order. */
   stackAboveParentSheet?: boolean;
-  /** Stack above a sheet that already uses {@link stackAboveParentSheet}. */
+  /** @deprecated Visual order follows portal mount order. */
   stackAboveStackedParentSheet?: boolean;
 };
 
@@ -58,14 +58,14 @@ type NestedFormPickerDrawerRootProps = DrawerRootProps & {
 
 /**
  * Bottom sheet (phone) or right sheet (tablet) for pickers opened inside an open form modal
- * (new/edit call, to-do, bulk assignee, etc.). Always stacks above the parent form drawer.
+ * (new/edit call, to-do, bulk assignee, etc.). Visual order follows when the portal opens.
  */
 export function NestedFormPickerDrawerRoot({
   useTabletSidebar = false,
   nested: nestedProp,
   ...props
 }: NestedFormPickerDrawerRootProps) {
-  // Phone: nested=false — parent FormModal is not a Vaul nested drawer; stacking is z-index only.
+  // Keep phone and tablet body restoration behavior independent of visual order.
   // Tablet: nested=true for right-edge picker beside the open left form sheet.
   const nested = nestedProp ?? useTabletSidebar;
   return (
@@ -77,7 +77,7 @@ export function NestedFormPickerDrawerRoot({
   );
 }
 
-/** Phone bottom sheet content for nested form pickers — z-index above any open form tier. */
+/** Phone bottom sheet content for nested form pickers. */
 export const NestedFormPickerDrawerContent = React.forwardRef<
   React.ElementRef<typeof DrawerContent>,
   Omit<FormDrawerContentProps, "stackAboveParentSheet" | "stackAboveStackedParentSheet">

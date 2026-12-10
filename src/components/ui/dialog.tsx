@@ -17,6 +17,7 @@ const DialogOverlay = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Overlay
+    data-cong-dialog-layer=""
     ref={ref}
     className={cn(
       "fixed inset-0 z-50 bg-black/40",
@@ -36,6 +37,7 @@ const DialogContent = React.forwardRef<
   <DialogPortal>
     <DialogOverlay />
     <DialogPrimitive.Content
+      data-cong-dialog-layer=""
       ref={ref}
       className={cn(
         "fixed left-1/2 top-1/2 z-50 w-[min(92vw,640px)] -translate-x-1/2 -translate-y-1/2",

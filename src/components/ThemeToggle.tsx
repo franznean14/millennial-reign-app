@@ -1,41 +1,19 @@
 "use client";
 
-import { useState, useEffect } from "react";
 import { Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cacheSet } from "@/lib/offline/store";
+import { applyAppTheme, saveThemeLocally, THEME_KEY } from "@/lib/theme/app-theme";
 
 export function ThemeToggle() {
-  const [isDark, setIsDark] = useState(false);
-
-  useEffect(() => {
-    // Initialize theme state
-    const updateTheme = () => {
-      const dark = document.documentElement.classList.contains("dark");
-      setIsDark(dark);
-    };
-
-    updateTheme();
-
-    // Listen for theme changes
-    const observer = new MutationObserver(updateTheme);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['class']
-    });
-
-    return () => observer.disconnect();
-  }, []);
-
   const toggleTheme = async () => {
-    const newDark = !isDark;
-    document.documentElement.classList.toggle("dark", newDark);
-    localStorage.setItem("theme:dark", newDark.toString());
-    setIsDark(newDark);
+    const newDark = !document.documentElement.classList.contains("dark");
+    applyAppTheme(newDark);
+    saveThemeLocally(newDark);
 
     // Cache the new theme
     try {
-      await cacheSet("theme:dark", newDark);
+      await cacheSet(THEME_KEY, newDark);
     } catch (error) {
       console.error("Failed to cache theme:", error);
     }

@@ -1,6 +1,6 @@
 "use client";
 
-import { cacheGet, cacheSet, outboxReadAll, outboxRemove } from "./store";
+import { cacheGet, cacheSet, cacheSetManyIfOutboxEmpty, outboxReadAll, outboxRemove } from "./store";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { normalizeDailyHours } from "@/lib/db/dailyRecords";
 
@@ -64,11 +64,11 @@ export function initOfflineSync() {
     }
   };
 
-  const flushOutbox = async () => {
+  const flushOutbox = async (): Promise<boolean> => {
     try {
       await supabase.auth.getSession();
       const items = await outboxReadAll();
-      if (!items.length) return;
+      if (!items.length) return true;
 
       // Separate operations
       const daily = items.filter((i) => i.type === "upsert_daily");
@@ -88,13 +88,13 @@ export function initOfflineSync() {
           hours: normalizeDailyHours(c.payload?.hours),
         }));
         try {
-          const { data } = await supabase
+          const { data, error } = await supabase
             .from("daily_records")
             .upsert(payloads, { onConflict: "user_id,date" })
             .select();
-          const returned = (data ?? payloads) as any[];
-          // Update caches and remove outbox entries
-          // Build a quick lookup for removing outbox entries
+          if (error) throw error;
+          const returned = data ?? [];
+          // Only acknowledge the exact records returned by the write.
           const keys = new Set(returned.map((r) => `${r.user_id}:${r.date}`));
           for (const rec of returned) {
             const keyDay = `daily:${rec.user_id}:${rec.date}`;
@@ -107,11 +107,11 @@ export function initOfflineSync() {
             monthCache.sort((a, b) => a.date.localeCompare(b.date));
             await cacheSet(keyMonth, monthCache);
           }
-          // Remove chunk entries from outbox
           for (const item of chunk) {
+            if (!keys.has(`${item.payload.user_id}:${item.payload.date}`)) continue;
             await outboxRemove(item.id!);
+            anyFlushed = true;
           }
-          anyFlushed = true;
         } catch {}
       }
 
@@ -122,7 +122,8 @@ export function initOfflineSync() {
           const uid = userRes.user?.id;
           if (!uid) throw new Error("No session");
           const payload = { id: uid, ...item.payload } as any;
-          await supabase.from("profiles").upsert(payload, { onConflict: "id" });
+          const { error } = await supabase.from("profiles").upsert(payload, { onConflict: "id" });
+          if (error) throw error;
           await outboxRemove(item.id!);
           anyFlushed = true;
         } catch {}
@@ -183,7 +184,8 @@ export function initOfflineSync() {
         for (const [userId, list] of byUser.entries()) {
           try {
             const dates = list.map((x) => x.payload.date);
-            await supabase.from("daily_records").delete().eq("user_id", userId).in("date", dates);
+            const { error } = await supabase.from("daily_records").delete().eq("user_id", userId).in("date", dates);
+            if (error) throw error;
             // Update caches
             for (const dt of dates) {
               const keyDay = `daily:${userId}:${dt}`;
@@ -200,13 +202,17 @@ export function initOfflineSync() {
         }
       }
 
-      if (anyFlushed) {
+      const outboxEmpty = (await outboxReadAll()).length === 0;
+      if (anyFlushed && outboxEmpty) {
         try {
           window.dispatchEvent(new CustomEvent("daily-record-updated"));
           window.dispatchEvent(new CustomEvent("offline-sync-flushed"));
         } catch {}
       }
-    } catch {}
+      return outboxEmpty;
+    } catch {
+      return false;
+    }
   };
 
   const hydrateCache = async () => {
@@ -218,7 +224,6 @@ export function initOfflineSync() {
 
       // Get profile for timezone and cache it
       const { data: profile } = await supabase.rpc("get_my_profile");
-      if (profile) await cacheSet(`profile:${userId}`, profile);
       const timeZone: string | undefined = (profile?.time_zone as string) || undefined;
 
       // Compute current month/service year boundaries in user's TZ
@@ -231,7 +236,6 @@ export function initOfflineSync() {
         const ddStr = String(dd).padStart(2, "0");
         return `${yy}-${mm}-${ddStr}`;
       };
-      const monthStart = ymd(y, m, 1);
       const serviceYearStart = m >= 8 ? ymd(y, 8, 1) : ymd(y - 1, 8, 1);
       const serviceYearEnd = m >= 8 ? ymd(y + 1, 8, 1) : ymd(y, 8, 1);
 
@@ -247,9 +251,10 @@ export function initOfflineSync() {
       const list = (data ?? []) as any[];
 
       // Populate day cache and month caches
+      const entries: Array<readonly [string, unknown]> = profile ? [[`profile:${userId}`, profile]] : [];
       const monthMap = new Map<string, any[]>();
       for (const rec of list) {
-        await cacheSet(`daily:${rec.user_id}:${rec.date}`, rec);
+        entries.push([`daily:${rec.user_id}:${rec.date}`, rec]);
         const mk = String(rec.date).slice(0, 7);
         const arr = monthMap.get(mk) ?? [];
         arr.push(rec);
@@ -257,8 +262,9 @@ export function initOfflineSync() {
       }
       for (const [mk, arr] of monthMap.entries()) {
         arr.sort((a, b) => a.date.localeCompare(b.date));
-        await cacheSet(`daily:${userId}:month:${mk}`, arr);
+        entries.push([`daily:${userId}:month:${mk}`, arr]);
       }
+      if (!(await cacheSetManyIfOutboxEmpty(entries))) return;
 
       // Notify UI to refresh from cache; no network fetch in listeners
       try {
@@ -267,25 +273,51 @@ export function initOfflineSync() {
     } catch {}
   };
 
-  const runOnlineTasks = () => {
-    if (!navigator.onLine) return;
-    // Fire in parallel
-    void flushOutbox();
-    void hydrateCache();
-    // Silence noisy cross-origin pings; origin ping is sufficient for UX
-    void pingOrigin();
+  let disposed = false;
+  let pending: ReturnType<typeof setTimeout> | undefined;
+  let running = false;
+  let reconnectQueued = false;
+
+  const runOnlineTasks = (reconnected = false) => {
+    if (disposed || !navigator.onLine) return;
+    if (running) {
+      // A real reconnect may recover a failed write; focus events alone need
+      // not start another full refresh while the current one is running.
+      reconnectQueued ||= reconnected;
+      return;
+    }
+    if (pending !== undefined) return;
+    // Leave initial rendering and foreground input a chance to paint first.
+    pending = setTimeout(async () => {
+      pending = undefined;
+      if (disposed || !navigator.onLine) return;
+      running = true;
+      void pingOrigin();
+      try {
+        // Refresh the snapshot after any queued writes, not in parallel.
+        const outboxEmpty = await flushOutbox();
+        if (outboxEmpty && !disposed && navigator.onLine) await hydrateCache();
+      } finally {
+        running = false;
+        if (reconnectQueued) {
+          reconnectQueued = false;
+          runOnlineTasks();
+        }
+      }
+    }, 150);
   };
 
   const onOnline = () => {
     dispatchReachability(true, true, true);
-    runOnlineTasks();
+    runOnlineTasks(true);
   };
+  const onOffline = () => dispatchReachability(false, false, false);
   const onVisible = () => {
     if (document.visibilityState === "visible") runOnlineTasks();
   };
 
   window.addEventListener("online", onOnline);
-  window.addEventListener("offline", () => dispatchReachability(false, false, false));
+  window.addEventListener("offline", onOffline);
   document.addEventListener("visibilitychange", onVisible);
   // Kick once on load
   if (navigator.onLine) {
@@ -297,7 +329,10 @@ export function initOfflineSync() {
   }
 
   return () => {
+    disposed = true;
+    if (pending !== undefined) clearTimeout(pending);
     window.removeEventListener("online", onOnline);
+    window.removeEventListener("offline", onOffline);
     document.removeEventListener("visibilitychange", onVisible);
   };
 }

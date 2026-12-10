@@ -85,24 +85,52 @@ export async function cacheGet<T = any>(key: string): Promise<T | null> {
   });
 }
 
-export async function cacheSet(key: string, value: any): Promise<void> {
-  return enqueueWrite(
-    () =>
-      new Promise((resolve, reject) => {
-        void ensureDb().then(
-          (db) => {
-            const tx = db.transaction(CACHE_STORE, "readwrite");
-            tx.onerror = () => reject(tx.error ?? new Error("cacheSet transaction failed"));
-            tx.onabort = () => reject(tx.error ?? new Error("cacheSet transaction aborted"));
-            tx.oncomplete = () => resolve();
-            const store = tx.objectStore(CACHE_STORE);
-            const req = store.put(value, key);
-            req.onerror = () => reject(req.error ?? tx.error);
-          },
-          reject
-        );
-      })
-  );
+export async function cacheSet(key: string, value: unknown): Promise<void> {
+  return cacheSetMany([[key, value]]);
+}
+
+type CacheEntries = ReadonlyArray<readonly [string, unknown]>;
+
+export async function cacheSetMany(entries: CacheEntries): Promise<void> {
+  if (entries.length) await writeCacheEntries(entries, false);
+}
+
+/** A stale server snapshot must not overwrite an optimistic edit or deletion. */
+export async function cacheSetManyIfOutboxEmpty(entries: CacheEntries): Promise<boolean> {
+  return writeCacheEntries(entries, true);
+}
+
+function writeCacheEntries(entries: CacheEntries, requireEmptyOutbox: boolean): Promise<boolean> {
+  return enqueueWrite(async () => {
+    const db = await ensureDb();
+    return new Promise<boolean>((resolve, reject) => {
+      // Check both stores in one transaction, so another tab cannot queue an
+      // edit between the outbox check and the snapshot write.
+      const tx = db.transaction(requireEmptyOutbox ? [CACHE_STORE, OUTBOX_STORE] : CACHE_STORE, "readwrite");
+      let wroteSnapshot = false;
+      tx.onerror = () => reject(tx.error ?? new Error("cache write transaction failed"));
+      tx.onabort = () => reject(tx.error ?? new Error("cache write transaction aborted"));
+      tx.oncomplete = () => resolve(wroteSnapshot);
+      const write = () => {
+        const store = tx.objectStore(CACHE_STORE);
+        try {
+          for (const [key, value] of entries) store.put(value, key);
+          wroteSnapshot = true;
+        } catch (error) {
+          tx.abort();
+          reject(error);
+        }
+      };
+      if (requireEmptyOutbox) {
+        const count = tx.objectStore(OUTBOX_STORE).count();
+        count.onsuccess = () => {
+          if (count.result === 0) write();
+        };
+      } else {
+        write();
+      }
+    });
+  });
 }
 
 export async function cacheDelete(key: string): Promise<void> {

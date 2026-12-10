@@ -78,11 +78,11 @@ interface FormModalProps {
   desktopPresentation?: "auto" | "left-sheet" | "right-sheet";
   /** Used when {@link desktopPresentation} is `"left-sheet"` to switch to bottom drawer on narrow viewports. */
   tabletQuery?: string;
-  /** When using left sheet above home stacked contact pane (tablet). */
+  /** @deprecated Visual order follows portal mount order. */
   leftSheetStackAboveNestedRight?: boolean;
   /** Phone bottom sheet above an open parent drawer (e.g. contact details). */
   stackAboveParentSheet?: boolean;
-  /** Phone bottom sheet above a stacked parent drawer (contact deets over establishment deets). */
+  /** Phone nested sheet hint for Vaul body handling (formerly a paint tier). */
   stackAboveStackedParentSheet?: boolean;
   /**
    * When open, skip marking `#fab-root` inert and skip lowering its z-index on mobile so a docked FAB

@@ -3,7 +3,6 @@
 import * as React from "react";
 import { Drawer as DrawerPrimitive } from "vaul";
 import { cn } from "@/lib/utils";
-import { RIGHT_SHEET_STACK_ABOVE_FORM_SHEET_Z } from "@/lib/theme/drawer-stack-z-index";
 import { useVisualViewport } from "@/lib/hooks/use-visual-viewport";
 import {
   isPhoneLikeDeviceByScreen,
@@ -103,7 +102,7 @@ export const DrawerOverlay = React.forwardRef<
   return (
     <DrawerPrimitive.Overlay
       ref={ref}
-      className={cn("fixed inset-0 z-50 bg-black/60", className)}
+      className={cn("fixed inset-0 bg-black/60", className)}
       {...props}
       style={mergedStyle}
     />
@@ -116,16 +115,19 @@ export const DrawerContent = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof DrawerPrimitive.Content> & {
     overlayClassName?: string;
     handleClassName?: string;
-    /** Stack above another open bottom sheet (must beat global `[data-vaul-drawer]` z-index). */
+    /** @deprecated Portal open order controls stacking. */
     stackAboveParentSheet?: boolean;
-    /** Stack above a sheet that already uses {@link stackAboveParentSheet} (e.g. contact deets over establishment deets). */
+    /** @deprecated Portal open order controls stacking. */
     stackAboveStackedParentSheet?: boolean;
   }
->(({ className, overlayClassName, handleClassName, stackAboveParentSheet = false, stackAboveStackedParentSheet = false, children, onPointerDownOutside, style, ...props }, ref) => {
+>(({ className, overlayClassName, handleClassName, stackAboveParentSheet: _legacyParent, stackAboveStackedParentSheet: _legacyStack, children, onPointerDownOutside, style, ...props }, ref) => {
+  // Ignore old tier props without forwarding them to the DOM.
+  void _legacyParent;
+  void _legacyStack;
   const visualViewport = useVisualViewport();
   
-  // Check if this is a nested drawer (time picker) that needs to be taller
-  const isNestedDrawer = className?.includes('!z-[60]') || className?.includes('nested-drawer');
+  // Some compact pickers request a different height; this does not affect stacking.
+  const isNestedDrawer = className?.split(/\s+/).includes('nested-drawer');
   
   // Calculate dynamic styles based on visual viewport - only adjust height constraints
   const dynamicStyles = React.useMemo(() => {
@@ -176,26 +178,19 @@ export const DrawerContent = React.forwardRef<
     [dynamicStyles, style]
   );
 
-  const stackAboveParentAttrs = stackAboveStackedParentSheet
-    ? ({ "data-stack-above-stacked-parent-sheet": "" } as const)
-    : stackAboveParentSheet
-      ? ({ "data-stack-above-parent-sheet": "" } as const)
-      : undefined;
-
   return (
     <DrawerPortal>
-      <DrawerOverlay className={overlayClassName} {...stackAboveParentAttrs} />
+      <DrawerOverlay className={overlayClassName} />
       <DrawerPrimitive.Content
         ref={ref}
         aria-describedby={undefined}
         className={cn(
-          "fixed inset-x-0 bottom-0 z-50 mt-24 flex h-auto max-h-[100svh] flex-col overflow-hidden rounded-t-[10px] border bg-background",
+          "fixed inset-x-0 bottom-0 mt-24 flex h-auto max-h-[100svh] flex-col overflow-hidden rounded-t-[10px] border bg-background",
           "data-[state=open]:animate-in data-[state=closed]:animate-out",
           "data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom",
           className
         )}
         style={mergedContentStyle}
-        {...stackAboveParentAttrs}
         {...props}
         onPointerDownOutside={mergePointerDownOutsideForFabRoot(onPointerDownOutside)}
       >
@@ -225,9 +220,6 @@ export const DrawerContent = React.forwardRef<
 });
 DrawerContent.displayName = DrawerPrimitive.Content.displayName;
 
-/** Inline z-index for a second right sheet above {@link DrawerWideRightContent} (z-100) and left companion (z-102). */
-const RIGHT_SHEET_STACK_ABOVE_Z = 150;
-
 /**
  * Narrow right-edge sheet for nested pickers (e.g. call date above a filter drawer on tablet).
  * Use with `<Drawer direction="right" nested shouldScaleBackground={false}>`.
@@ -236,34 +228,24 @@ export const DrawerThinRightContent = React.forwardRef<
   React.ElementRef<typeof DrawerPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DrawerPrimitive.Content> & {
     overlayClassName?: string;
-    /**
-     * When true, overlay + panel use {@link RIGHT_SHEET_STACK_ABOVE_Z} so this sheet sits above another
-     * z-100 right sheet (e.g. assignee picker opened from bulk to-dos on tablet).
-     */
+    /** @deprecated Portal open order controls stacking. */
     stackAboveDetailsSheet?: boolean;
-    /**
-     * When true, overlay + panel use {@link RIGHT_SHEET_STACK_ABOVE_FORM_SHEET_Z} so this sheet sits above
-     * left/right form sheets (e.g. date or publisher picker opened from a form modal on tablet).
-     */
+    /** @deprecated Portal open order controls stacking. */
     stackAboveFormSheet?: boolean;
   }
->(({ className, overlayClassName, stackAboveDetailsSheet, stackAboveFormSheet, children, style, onPointerDownOutside, ...props }, ref) => {
-  const stackStyle = stackAboveFormSheet
-    ? ({ zIndex: RIGHT_SHEET_STACK_ABOVE_FORM_SHEET_Z } as React.CSSProperties)
-    : stackAboveDetailsSheet
-      ? ({ zIndex: RIGHT_SHEET_STACK_ABOVE_Z } as React.CSSProperties)
-      : undefined;
+>(({ className, overlayClassName, stackAboveDetailsSheet: _legacyDetails, stackAboveFormSheet: _legacyForm, children, onPointerDownOutside, ...props }, ref) => {
+  void _legacyDetails;
+  void _legacyForm;
   return (
     <DrawerPortal>
-      <DrawerOverlay className={cn("z-[100]", overlayClassName)} style={stackStyle} />
+      <DrawerOverlay className={overlayClassName} />
       <DrawerPrimitive.Content
         ref={ref}
         aria-describedby={undefined}
         className={cn(
-          "fixed inset-y-0 right-0 z-[100] flex h-full max-h-[100dvh] w-[min(100vw,22rem)] flex-col overflow-hidden rounded-l-xl border-l bg-background shadow-lg outline-none",
+          "fixed inset-y-0 right-0 flex h-full max-h-[100dvh] w-[min(100vw,22rem)] flex-col overflow-hidden rounded-l-xl border-l bg-background shadow-lg outline-none",
           className
         )}
-        style={{ ...stackStyle, ...(style && typeof style === "object" ? style : {}) }}
         {...props}
         onPointerDownOutside={mergePointerDownOutsideForFabRoot(onPointerDownOutside)}
       >
@@ -274,9 +256,6 @@ export const DrawerThinRightContent = React.forwardRef<
 });
 DrawerThinRightContent.displayName = "DrawerThinRightContent";
 
-/** Left sheet (e.g. Edit Call) above a contact detail pane using {@link RIGHT_SHEET_STACK_ABOVE_Z}. */
-const LEFT_SHEET_STACK_ABOVE_STACKED_RIGHT_Z = 160;
-
 /**
  * Wider right sheet for read-only detail panels (establishment/contact from a to-do).
  * Same stacking as thin variant; more width for cards + nested lists.
@@ -285,25 +264,21 @@ export const DrawerWideRightContent = React.forwardRef<
   React.ElementRef<typeof DrawerPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DrawerPrimitive.Content> & {
     overlayClassName?: string;
-    /**
-     * When true, overlay + panel use inline z-index so this sheet wins over another z-100 right sheet
-     * (CSS tie-break / Tailwind important quirks would otherwise leave the new modal behind).
-     */
+    /** @deprecated Portal open order controls stacking. */
     stackAboveDetailsSheet?: boolean;
   }
->(({ className, overlayClassName, stackAboveDetailsSheet, children, style, onPointerDownOutside, ...props }, ref) => {
-  const stackStyle = stackAboveDetailsSheet ? ({ zIndex: RIGHT_SHEET_STACK_ABOVE_Z } as React.CSSProperties) : undefined;
+>(({ className, overlayClassName, stackAboveDetailsSheet: _legacyDetails, children, onPointerDownOutside, ...props }, ref) => {
+  void _legacyDetails;
   return (
     <DrawerPortal>
-      <DrawerOverlay className={cn("z-[100]", overlayClassName)} style={stackStyle} />
+      <DrawerOverlay className={overlayClassName} />
       <DrawerPrimitive.Content
         ref={ref}
         aria-describedby={undefined}
         className={cn(
-          "fixed inset-y-0 right-0 z-[100] flex h-full max-h-[100dvh] w-[min(100vw,36rem)] flex-col overflow-hidden rounded-l-xl border-l bg-background shadow-lg outline-none",
+          "fixed inset-y-0 right-0 flex h-full max-h-[100dvh] w-[min(100vw,36rem)] flex-col overflow-hidden rounded-l-xl border-l bg-background shadow-lg outline-none",
           className
         )}
-        style={{ ...stackStyle, ...(style && typeof style === "object" ? style : {}) }}
         {...props}
         onPointerDownOutside={mergePointerDownOutsideForFabRoot(onPointerDownOutside)}
       >
@@ -316,7 +291,7 @@ DrawerWideRightContent.displayName = "DrawerWideRightContent";
 
 /**
  * Wide left sheet for companion panels (e.g. calls / to-dos / forms beside a right-side detail drawer on tablet).
- * Stacks above {@link DrawerWideRightContent} (z-[100]) so it can open on top while details stay underneath.
+ * Pairs with right-edge drawers; both use portal open order for stacking.
  */
 export const DrawerWideLeftContent = React.forwardRef<
   React.ElementRef<typeof DrawerPrimitive.Content>,
@@ -325,12 +300,12 @@ export const DrawerWideLeftContent = React.forwardRef<
   }
 >(({ className, overlayClassName, children, onPointerDownOutside, ...props }, ref) => (
   <DrawerPortal>
-    <DrawerOverlay className={cn("z-[102]", overlayClassName)} />
+    <DrawerOverlay className={overlayClassName} />
     <DrawerPrimitive.Content
       ref={ref}
       aria-describedby={undefined}
       className={cn(
-        "fixed inset-y-0 left-0 z-[102] flex h-full max-h-[100dvh] w-[min(100vw,36rem)] flex-col overflow-hidden rounded-r-xl border-r bg-background shadow-lg outline-none",
+        "fixed inset-y-0 left-0 flex h-full max-h-[100dvh] w-[min(100vw,36rem)] flex-col overflow-hidden rounded-r-xl border-r bg-background shadow-lg outline-none",
         className
       )}
       {...props}
@@ -342,42 +317,17 @@ export const DrawerWideLeftContent = React.forwardRef<
 ));
 DrawerWideLeftContent.displayName = "DrawerWideLeftContent";
 
-/**
- * Same as {@link DrawerWideLeftContent} but with a higher z-index for modals that must sit above
- * other left/right sheets (e.g. edit forms opened while to-do list + details drawers are open).
- */
+/** Compatibility name for form callers; both left variants use the shared portal order. */
 export const DrawerWideLeftContentTop = React.forwardRef<
   React.ElementRef<typeof DrawerPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DrawerPrimitive.Content> & {
     overlayClassName?: string;
-    /**
-     * When true, overlay + panel use inline z-index above {@link DrawerWideRightContent}
-     * with `stackAboveDetailsSheet` (nested contact pane).
-     */
+    /** @deprecated Portal open order controls stacking. */
     stackAboveStackedRightSheet?: boolean;
   }
->(({ className, overlayClassName, stackAboveStackedRightSheet, children, style, onPointerDownOutside, ...props }, ref) => {
-  const stackStyle = stackAboveStackedRightSheet
-    ? ({ zIndex: LEFT_SHEET_STACK_ABOVE_STACKED_RIGHT_Z } as React.CSSProperties)
-    : undefined;
-  return (
-    <DrawerPortal>
-      <DrawerOverlay className={cn("z-[130]", overlayClassName)} style={stackStyle} />
-      <DrawerPrimitive.Content
-        ref={ref}
-        aria-describedby={undefined}
-        className={cn(
-          "fixed inset-y-0 left-0 z-[130] flex h-full max-h-[100dvh] w-[min(100vw,36rem)] flex-col overflow-hidden rounded-r-xl border-r bg-background shadow-lg outline-none",
-          className
-        )}
-        {...props}
-        style={{ ...stackStyle, ...(style && typeof style === "object" ? style : {}) }}
-        onPointerDownOutside={mergePointerDownOutsideForFabRoot(onPointerDownOutside)}
-      >
-        {children}
-      </DrawerPrimitive.Content>
-    </DrawerPortal>
-  );
+>(({ stackAboveStackedRightSheet: _legacyStack, ...props }, ref) => {
+  void _legacyStack;
+  return <DrawerWideLeftContent ref={ref} {...props} />;
 });
 DrawerWideLeftContentTop.displayName = "DrawerWideLeftContentTop";
 

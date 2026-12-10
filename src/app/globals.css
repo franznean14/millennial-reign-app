@@ -38,6 +38,45 @@
   }
 }
 
+/* Paint the edge-to-edge iOS layout under the native clock. Do not extend
+   the layer into the page or put interactive content in the safe area. */
+.pwa-status-underlay {
+  display: none;
+}
+
+:root {
+  --pwa-page-surface: var(--app-page-light);
+  color-scheme: light;
+}
+
+:root.dark {
+  --pwa-page-surface: var(--app-page-dark);
+  color-scheme: dark;
+}
+
+@media (display-mode: standalone) {
+  @supports (-webkit-touch-callout: none) {
+    html, body {
+      background-color: var(--pwa-page-surface);
+    }
+
+    .pwa-status-underlay {
+      display: block;
+      position: fixed;
+      inset: 0 0 auto;
+      height: env(safe-area-inset-top, 0px);
+      background-color: var(--pwa-page-surface);
+      pointer-events: none;
+      z-index: 190;
+    }
+    /* BWI is full bleed: the map, not an opaque strip, sits under the clock. */
+    body.map-view-active .pwa-status-underlay {
+      display: none;
+    }
+
+  }
+}
+
 /* Ensure proper viewport handling in PWA mode */
 html {
   height: 100%;
@@ -310,11 +349,6 @@ body.has-device-safe-top {
 
 /* Prevent viewport changes from affecting fixed elements */
 @media (max-width: 768px) {
-  html.dark,
-  html.dark body {
-    background-color: #24231f;
-  }
-
   /* Ensure fixed elements stay fixed regardless of viewport changes */
   .fixed-navbar, nav[class*="fixed"], header[class*="sticky"] {
     position: fixed !important;
@@ -501,31 +535,19 @@ body.app-scroll-locked {
 }
 
 
-/* Ensure drawers and modals are above everything */
-[data-vaul-drawer] {
+/*
+ * Vaul and Radix append each opened modal's backdrop and panel to the body.
+ * Keep them on one plane so their portal order is also their paint order:
+ * parent backdrop, parent panel, next backdrop, next panel. Static depth
+ * tiers break when a plain drawer opens from an already-stacked sheet.
+ * Body-portaled menus follow the same rule: a new menu clears its own sheet,
+ * and an older menu cannot cover a sheet that opened after it.
+ */
+[data-vaul-overlay],
+[data-vaul-drawer],
+[data-cong-dialog-layer],
+body > [data-radix-popper-content-wrapper] {
   z-index: 9999 !important;
-}
-
-[data-vaul-overlay] {
-  z-index: 9998 !important;
-}
-
-/* Nested bottom sheet above an open parent drawer (ministry contacts → contact deets). */
-[data-vaul-overlay][data-stack-above-parent-sheet] {
-  z-index: 10000 !important;
-}
-
-[data-vaul-drawer][data-stack-above-parent-sheet] {
-  z-index: 10001 !important;
-}
-
-/* Phone form sheet above stacked contact-over-establishment drawer (third layer). */
-[data-vaul-overlay][data-stack-above-stacked-parent-sheet] {
-  z-index: 10002 !important;
-}
-
-[data-vaul-drawer][data-stack-above-stacked-parent-sheet] {
-  z-index: 10003 !important;
 }
 
 /* FAB chrome (#fab-root + portaled menu) sits above drawer/form tiers — see drawer-stack-z-index.ts */
@@ -547,7 +569,7 @@ body.app-scroll-locked {
   z-index: 9999 !important;
 }
 
-/* Portaled form menus above nested drawer tiers (10003); see drawer-stack-z-index.ts FORM_PORTAL_CONTENT_Z */
+/* Menus with a non-body container retain their local layer; see FORM_PORTAL_CONTENT_Z. */
 [data-vaul-drawer] [data-radix-popper-content-wrapper],
 [data-vaul-drawer] [data-radix-select-content],
 [data-vaul-drawer] [data-radix-dropdown-menu-content],
@@ -568,6 +590,10 @@ body.app-scroll-locked {
 /* Hide top bar when map view is active */
 .map-view-active header[class*="sticky"] {
   display: none !important;
+}
+
+.bwi-basic-map-dark .leaflet-tile-pane {
+  filter: grayscale(0.65) brightness(0.6);
 }
 
 /* MapLibre shell (BWI map) — z-index stays below drawers / nav chrome */

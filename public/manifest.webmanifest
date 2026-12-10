@@ -4,7 +4,6 @@
   "display": "standalone",
   "start_url": "/",
   "background_color": "#24231f",
-  "theme_color": "#24231f",
   "description": "Congregation Management App",
   "orientation": "portrait",
   "scope": "/",

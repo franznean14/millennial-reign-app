@@ -142,9 +142,9 @@ export interface DetailsDrawerProps {
   contentClassName?: string;
   bodyClassName?: string;
   headerClassName?: string;
-  /** Phone: stack above another open bottom sheet. */
+  /** Phone nested sheet hint: compact scroll padding and Vaul body handling. */
   stackAboveParentSheet?: boolean;
-  /** Tablet: stack above another open right sheet. */
+  /** @deprecated Visual order follows portal mount order. */
   stackAboveDetailsSheet?: boolean;
   fitContent?: boolean;
   onBack?: () => void;
