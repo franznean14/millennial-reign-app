@@ -620,11 +620,9 @@ export function UserManagementForm({
     <Drawer open={removeConfirmOpen} onOpenChange={setRemoveConfirmOpen} nested shouldScaleBackground={false}>
       <DrawerContent
         className={cn(
-          // Above DrawerWideLeftContentTop (130) and its stacked nested-right variant (160)
-          "flex flex-col !z-[171] border-border dark:border-[#1c1921] bg-card dark:bg-[#181714] text-foreground dark:text-[#fffaff]",
+          "flex flex-col border-border dark:border-[#1c1921] bg-card dark:bg-[#181714] text-foreground dark:text-[#fffaff]",
           "nested-drawer"
         )}
-        overlayClassName="!z-[170]"
         style={{ maxHeight: "50vh", height: "50vh" }}
       >
         <div className="flex min-h-0 flex-1 flex-col justify-center px-4">

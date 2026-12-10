@@ -531,31 +531,19 @@ body.app-scroll-locked {
 }
 
 
-/* Ensure drawers and modals are above everything */
-[data-vaul-drawer] {
+/*
+ * Vaul and Radix append each opened modal's backdrop and panel to the body.
+ * Keep them on one plane so their portal order is also their paint order:
+ * parent backdrop, parent panel, next backdrop, next panel. Static depth
+ * tiers break when a plain drawer opens from an already-stacked sheet.
+ * Body-portaled menus follow the same rule: a new menu clears its own sheet,
+ * and an older menu cannot cover a sheet that opened after it.
+ */
+[data-vaul-overlay],
+[data-vaul-drawer],
+[data-cong-dialog-layer],
+body > [data-radix-popper-content-wrapper] {
   z-index: 9999 !important;
-}
-
-[data-vaul-overlay] {
-  z-index: 9998 !important;
-}
-
-/* Nested bottom sheet above an open parent drawer (ministry contacts → contact deets). */
-[data-vaul-overlay][data-stack-above-parent-sheet] {
-  z-index: 10000 !important;
-}
-
-[data-vaul-drawer][data-stack-above-parent-sheet] {
-  z-index: 10001 !important;
-}
-
-/* Phone form sheet above stacked contact-over-establishment drawer (third layer). */
-[data-vaul-overlay][data-stack-above-stacked-parent-sheet] {
-  z-index: 10002 !important;
-}
-
-[data-vaul-drawer][data-stack-above-stacked-parent-sheet] {
-  z-index: 10003 !important;
 }
 
 /* FAB chrome (#fab-root + portaled menu) sits above drawer/form tiers — see drawer-stack-z-index.ts */
@@ -577,7 +565,7 @@ body.app-scroll-locked {
   z-index: 9999 !important;
 }
 
-/* Portaled form menus above nested drawer tiers (10003); see drawer-stack-z-index.ts FORM_PORTAL_CONTENT_Z */
+/* Menus with a non-body container retain their local layer; see FORM_PORTAL_CONTENT_Z. */
 [data-vaul-drawer] [data-radix-popper-content-wrapper],
 [data-vaul-drawer] [data-radix-select-content],
 [data-vaul-drawer] [data-radix-dropdown-menu-content],

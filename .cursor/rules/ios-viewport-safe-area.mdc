@@ -129,3 +129,16 @@ When a **bottom drawer contains inputs** (text fields, textarea, search), iOS ca
 - **`src/app/globals.css`** — **`max-width: 599px`** **`[data-form-modal-drawer]`** keyboard rules
 - **`src/lib/hooks/use-visual-viewport.ts`** — **`visual-keyboard-open`** class
 - **`src/lib/utils/form-drawer-focus.ts`** — scroll focused fields inside form drawers
+
+
+### Overlapping drawers
+
+Modal panels and backdrops use one layer. Vaul and Radix portal the backdrop then
+panel when opened, so the newest sheet and its backdrop sit above every older
+sheet, even when the components are siblings. Do not add z-index utilities or
+depth tiers to individual drawers. Treat Vaul's `nested` prop as scroll and
+body-lock behavior, not as a visual stack setting. Body-portaled menus follow
+the same open order; keep the separate FAB chrome and its docked menus intact.
+
+Test nested flows by tapping a control in the frontmost sheet and by dismissing
+one layer at a time; the underlying sheet must stay open and usable.
