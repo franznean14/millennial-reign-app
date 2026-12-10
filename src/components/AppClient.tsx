@@ -41,6 +41,7 @@ import { getSharedEstablishmentsAndContacts } from "@/lib/business/bwi-lists-coo
 import { formatStatusText } from "@/lib/utils/formatters";
 import { applyDeviceSafeAreaInsets } from "@/lib/utils/device-safe-area";
 import { hasCompletedAppBootSession, markAppBootSessionComplete } from "@/lib/app/boot-session";
+import { refreshElderPermission, type ElderBootCheck } from "@/lib/app/elder-permission-refresh";
 import { deriveNavPermissions, writeCachedNavPermissions } from "@/lib/app/nav-permissions-cache";
 import { useEstablishmentPushDeepLink } from "@/lib/hooks/use-establishment-push-deep-link";
 
@@ -117,6 +118,8 @@ export function AppClient() {
   const [sessionHydrated, setSessionHydrated] = useState(false);
   const [admin, setAdmin] = useState(false);
   const [isElderByServer, setIsElderByServer] = useState(false);
+  const bootElderCheck = useRef<ElderBootCheck | null>(null);
+  const profilePrivileges = profile?.privileges ?? null;
   
   // Get SPA context for loading state
   const { setContentLoading, onSectionChange, popNavigation, setCurrentSection, pushNavigation, currentSection } = useSPA();
@@ -400,6 +403,11 @@ export function AppClient() {
             supabase.rpc('is_elder', { uid: id }),
           ]);
 
+          bootElderCheck.current = {
+            userId: id,
+            privileges: profileData?.privileges ?? null,
+            error: elderStatus.error,
+          };
           const profileWithEmail = profileData
             ? { ...profileData, email: user?.email, __isElderServer: !!elderStatus.data }
             : null;
@@ -430,18 +438,20 @@ export function AppClient() {
     loadAppData();
   }, [setContentLoading]);
 
-  // Keep elder capability aligned with server truth (prevents stale cache from showing elder-only UI).
+  // Wait for the boot check before rechecking; retry a failed read and recheck changed privileges.
   useEffect(() => {
+    if (!sessionHydrated || !userId) return;
+    const checkedDuringBoot = bootElderCheck.current;
+    bootElderCheck.current = null;
+
+    let cancelled = false;
     const refreshIsElder = async () => {
-      if (!userId) {
-        setIsElderByServer(false);
-        setProfile((prev: any) => (prev ? { ...prev, __isElderServer: false } : prev));
-        return;
-      }
       try {
-        const supabase = await getSupabaseClient();
-        const { data } = await supabase.rpc("is_elder", { uid: userId });
-        const next = !!data;
+        const next = await refreshElderPermission(userId, profilePrivileges, checkedDuringBoot, async () => {
+          const supabase = await getSupabaseClient();
+          return supabase.rpc("is_elder", { uid: userId });
+        });
+        if (cancelled || next === undefined) return;
         setIsElderByServer(next);
         setProfile((prev: any) => (prev ? { ...prev, __isElderServer: next } : prev));
       } catch {
@@ -449,7 +459,8 @@ export function AppClient() {
       }
     };
     refreshIsElder();
-  }, [userId, (profile as any)?.privileges]);
+    return () => { cancelled = true; };
+  }, [sessionHydrated, userId, profilePrivileges]);
 
   // Calculate date ranges for home view
   useEffect(() => {
