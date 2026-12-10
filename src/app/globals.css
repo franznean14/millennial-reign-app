@@ -60,17 +60,6 @@
       background-color: var(--pwa-page-surface);
     }
 
-    /* Keep map labels out of the native fade behind the top tabs.
-       The status bar itself retains its live-painting edge-to-edge mode. */
-    .bwi-map-frame {
-      position: absolute;
-      inset: calc(max(env(safe-area-inset-top, 0px), var(--device-safe-top, 0px)) + 66px) 0 0;
-    }
-
-    .bwi-basic-map-banner {
-      top: 3.5rem;
-    }
-
     .pwa-status-underlay {
       display: block;
       position: fixed;
@@ -80,6 +69,11 @@
       pointer-events: none;
       z-index: 190;
     }
+    /* BWI is full bleed: the map, not an opaque strip, sits under the clock. */
+    body.map-view-active .pwa-status-underlay {
+      display: none;
+    }
+
   }
 }
 

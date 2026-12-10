@@ -492,7 +492,7 @@ export function BusinessSection({
                 />
               </motion.div>
             ) : (
-              <div key="establishment-map" className="bwi-map-frame absolute inset-0">
+              <div key="establishment-map" className="h-full w-full">
                 <EstablishmentMap
                   establishments={filteredEstablishments}
                   onEstablishmentClick={(establishment) => handleSelectEstablishment(establishment, "map")}

@@ -48,4 +48,8 @@ test("only an inert, theme-matched safe-area layer is used for the standalone st
   assert.match(layout, /className="pwa-status-underlay" aria-hidden="true"/);
   assert.match(css, /\.pwa-status-underlay\s*\{\s*display: none/);
   assert.match(css, /\.pwa-status-underlay\s*\{[^}]*height: env\(safe-area-inset-top, 0px\);[^}]*background-color: var\(--pwa-page-surface\);[^}]*pointer-events: none;/);
+  assert.match(css, /body\.map-view-active \.pwa-status-underlay\s*\{\s*display: none/);
+  const mapSection = readFileSync(join(__dirname, "../src/components/sections/BusinessSection.tsx"), "utf8");
+  assert.match(mapSection, /businessTab === "map"\s*\? "fixed inset-0 z-10"/);
+  assert.match(mapSection, /key="establishment-map" className="h-full w-full"/);
 });

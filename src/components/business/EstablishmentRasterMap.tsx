@@ -91,7 +91,7 @@ export function EstablishmentRasterMap({ pins, dark, initialView, onViewChange, 
   return (
     <div className="relative h-full w-full">
       <div ref={container} aria-label="Establishment map (basic mode)" className={`h-full w-full${dark ? " bwi-basic-map-dark" : ""}`} />
-      <div className="bwi-basic-map-banner pointer-events-none absolute inset-x-3 top-[calc(max(env(safe-area-inset-top),var(--device-safe-top,0px))+5rem)] z-[500] flex justify-center">
+      <div className="pointer-events-none absolute inset-x-3 top-[calc(max(env(safe-area-inset-top),var(--device-safe-top,0px))+5rem)] z-[500] flex justify-center">
         <div className="pointer-events-auto rounded-lg border bg-background/95 px-3 py-2 text-sm shadow-sm">
           <span role="status">{tilesState === "error" ? "Map streets unavailable. Pins are still usable." : tilesState === "loading" ? "Loading basic map…" : "Basic map"}</span>
           {tilesState === "error" ? <button type="button" className="ml-3 underline" onClick={() => { setTilesState("loading"); tilesRef.current?.redraw(); }}>Retry</button> : null}
