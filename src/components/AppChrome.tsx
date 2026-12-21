@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
-import { Home, Landmark, Briefcase, User } from "lucide-react";
+import { Home, Landmark, MapPin, User } from "lucide-react";
 import { useSPA } from "@/components/SPAProvider";
 import { FullScreenLoading } from "@/components/FullScreenLoading";
 import { hasCompletedAppBootSession, markAppBootSessionComplete } from "@/lib/app/boot-session";
@@ -56,7 +56,7 @@ export function AppChrome({ children }: AppChromeProps) {
   const navItems = [
     { id: "home", label: "Home", icon: Home },
     ...(userPermissions.showCongregation ? [{ id: "congregation", label: "Congregation", icon: Landmark }] : []),
-    ...(userPermissions.showBusiness ? [{ id: "business", label: "BWI", icon: Briefcase }] : []),
+    ...((userPermissions.showCongregation || userPermissions.showBusiness) ? [{ id: "ministry", label: "Ministry", icon: MapPin }] : []),
     { id: "account", label: "Account", icon: User },
   ];
   const splitIndex = Math.ceil(navItems.length / 2);
@@ -111,7 +111,7 @@ export function AppChrome({ children }: AppChromeProps) {
         >
           <div className="mx-auto flex min-h-[68px] max-w-screen-sm items-stretch justify-around">
             {navItems.map(({ id, label, icon: Icon }) => {
-              const isActive = currentSection === id;
+              const isActive = currentSection === id || (id === "ministry" && (currentSection === "business" || currentSection.startsWith("business-")));
               return (
                 <button
                   key={id}
@@ -138,7 +138,7 @@ export function AppChrome({ children }: AppChromeProps) {
             <div className="pointer-events-auto flex w-full items-center justify-between rounded-lg border border-border/60 bg-background/80 px-4 py-2 shadow-2xl backdrop-blur-[44px] backdrop-saturate-150 supports-[backdrop-filter]:bg-background/70 dark:border-[#1c1921] dark:bg-[#2a2534]/50 dark:backdrop-brightness-125 dark:shadow-[0_16px_46px_rgba(0,0,0,0.45)]">
               <div className="flex min-w-0 flex-1 items-center justify-evenly gap-2">
                 {leftNavItems.map(({ id, label, icon: Icon }) => {
-                  const isActive = currentSection === id;
+                  const isActive = currentSection === id || (id === "ministry" && (currentSection === "business" || currentSection.startsWith("business-")));
                   return (
                     <button
                       key={id}
@@ -163,7 +163,7 @@ export function AppChrome({ children }: AppChromeProps) {
 
               <div className="flex min-w-0 flex-1 items-center justify-evenly gap-2">
                 {rightNavItems.map(({ id, label, icon: Icon }) => {
-                  const isActive = currentSection === id;
+                  const isActive = currentSection === id || (id === "ministry" && (currentSection === "business" || currentSection.startsWith("business-")));
                   return (
                     <button
                       key={id}

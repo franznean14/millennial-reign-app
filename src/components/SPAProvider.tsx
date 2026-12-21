@@ -262,7 +262,7 @@ export function SPAProvider({ children }: { children: ReactNode }) {
       try {
         const path = typeof window !== 'undefined' ? window.location.pathname : '/';
         const seg = path === '/' ? 'home' : path.replace(/^\/+/, '').split('/')[0] || 'home';
-        const allowed = new Set(['home','congregation','business','account']);
+        const allowed = new Set(['home','congregation','ministry','business','account']);
         if (allowed.has(seg) && seg !== currentSection) {
           setCurrentSection(seg);
         }

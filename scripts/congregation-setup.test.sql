@@ -1,0 +1,131 @@
+-- Synthetic disposable PostgreSQL fixture. Never run on a linked/production database.
+create role anon;
+create role authenticated;
+create schema auth;
+create function auth.uid() returns uuid language sql stable as $$
+  select nullif(current_setting('test.uid',true), '')::uuid
+$$;
+create function auth.jwt() returns jsonb language sql stable as $$
+  select coalesce(nullif(current_setting('test.jwt',true),''),'{}')::jsonb
+$$;
+grant usage on schema auth to authenticated, anon;
+create table auth.users (id uuid primary key, email text unique, email_confirmed_at timestamptz, is_anonymous boolean default false);
+create table public.admin_users (user_id uuid primary key references auth.users);
+create table public.profiles (
+  id uuid primary key references auth.users, congregation_id uuid, group_name text,
+  is_congregation_guest boolean not null default false, updated_at timestamptz not null default now(),
+  privileges text[] not null default '{}'
+);
+create table public.congregations (
+  id uuid primary key default gen_random_uuid(), name text unique not null, address text,
+  midweek_day smallint not null, midweek_start time not null, weekend_day smallint not null, weekend_start time not null,
+  business_witnessing_enabled boolean not null default false
+);
+alter table public.congregations enable row level security;
+create policy own_congregation on public.congregations for select to authenticated
+  using (id = (select congregation_id from public.profiles where profiles.id = auth.uid()));
+grant select on public.profiles to authenticated;
+grant select,insert,update on public.congregations to authenticated;
+create function public.assert_true(p boolean, label text) returns void language plpgsql as $$
+begin if p is distinct from true then raise exception 'Assertion failed: %', label; end if; end $$;
+
+\ir ../supabase/migrations/20261221095135_verified_congregation_setup.sql
+
+insert into auth.users (id,email,email_confirmed_at)
+select lpad(i::text,32,'0')::uuid, 'p'||i||'@example.test', now() from generate_series(1,7) i;
+insert into public.profiles(id) select id from auth.users;
+insert into public.admin_users values ('00000000-0000-0000-0000-000000000001');
+update public.profiles set group_name='old group', is_congregation_guest=true, privileges=array['Regular Pioneer']
+where id = '00000000-0000-0000-0000-000000000002';
+insert into public.congregations(id,name,address,midweek_day,midweek_start,weekend_day,weekend_start)
+values ('00000000-0000-0000-0000-000000000010','Manduriao','Fixture',3,'19:00',0,'10:00');
+
+set role anon;
+do $$ begin
+  perform public.list_my_congregation_setup_grants();
+  raise exception 'Expected anon denial';
+exception when insufficient_privilege then null; end $$;
+reset role;
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000003',false);
+do $$ begin
+  perform public.issue_congregation_setup_grant('p2@example.test','Arevalo','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00');
+  raise exception 'Expected only super-admin can issue';
+exception when insufficient_privilege then null; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
+do $$ begin
+  insert into public.congregations(name,midweek_day,midweek_start,weekend_day,weekend_start) values ('Bypass',3,'19:00',0,'10:00');
+  raise exception 'Expected direct insert denied';
+exception when insufficient_privilege then null; end $$;
+select public.issue_congregation_setup_grant('p2@example.test','Arevalo','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00') as valid \gset
+select public.issue_congregation_setup_grant('p4@example.test','Revoked congregation','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00') as revoked \gset
+select public.assert_true(public.revoke_congregation_setup_grant(:'revoked'), 'can revoke own pre-activation grant');
+select public.issue_congregation_setup_grant('p5@example.test','Expired congregation','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00') as expired \gset
+select public.issue_congregation_setup_grant('p6@example.test','Fault test','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00') as fault \gset
+select public.issue_congregation_setup_grant('p7@example.test','Concurrent congregation','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00') as concurrent \gset
+reset role;
+update cong_private.setup_grants set expires_at = now() - interval '1 day' where id = :'expired';
+-- Fault injection inside the synthetic DB proves a successful INSERT cannot survive failed assignment.
+create function public.fail_setup_assignment() returns trigger language plpgsql as $$
+begin
+  if new.id = '00000000-0000-0000-0000-000000000006' then raise exception 'fixture_assignment_failed'; end if;
+  return new;
+end $$;
+create trigger fail_setup_assignment before update on public.profiles for each row execute function public.fail_setup_assignment();
+
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000003',false);
+select public.assert_true((select count(*)=0 from public.list_my_congregation_setup_grants()), 'another account sees no grant');
+do $$ begin
+  perform public.list_pending_congregation_setup_grants();
+  raise exception 'ordinary user unexpectedly read super-admin listing';
+exception when insufficient_privilege then null; end $$;
+select set_config('test.grant', :'valid', false);
+do $$ begin
+  perform public.accept_congregation_setup_grant(current_setting('test.grant')::uuid);
+  raise exception 'wrong account unexpectedly redeemed';
+exception when others then if sqlerrm <> 'congregation_setup_unavailable' then raise; end if; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000004',false);
+select set_config('test.grant', :'revoked', false);
+do $$ begin
+  perform public.accept_congregation_setup_grant(current_setting('test.grant')::uuid);
+  raise exception 'revoked unexpectedly redeemed';
+exception when others then if sqlerrm <> 'congregation_setup_unavailable' then raise; end if; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000005',false);
+select set_config('test.grant', :'expired', false);
+do $$ begin
+  perform public.accept_congregation_setup_grant(current_setting('test.grant')::uuid);
+  raise exception 'expired unexpectedly redeemed';
+exception when others then if sqlerrm <> 'congregation_setup_unavailable' then raise; end if; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000006',false);
+select set_config('test.grant', :'fault', false);
+do $$ begin
+  perform public.accept_congregation_setup_grant(current_setting('test.grant')::uuid);
+  raise exception 'fault injection did not run';
+exception when others then if sqlerrm <> 'fixture_assignment_failed' then raise; end if; end $$;
+reset role;
+select public.assert_true(not exists (select 1 from public.congregations where name='Fault test'), 'assignment failure rolled back congregation');
+select public.assert_true((select redeemed_at is null from cong_private.setup_grants where id=:'fault'), 'assignment failure leaves grant unconsumed');
+
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000002',false);
+select public.assert_true((select count(*)=1 from public.list_my_congregation_setup_grants()), 'only intended account sees correct grant');
+select public.accept_congregation_setup_grant(:'valid') as workspace \gset
+select public.assert_true(public.accept_congregation_setup_grant(:'valid') = :'workspace', 'retry returns same workspace');
+select public.assert_true(public.can_manage_my_congregation_setup(:'workspace'), 'creator manages only assigned new workspace');
+select public.assert_true((select count(*)=1 and min(name)='Arevalo' from public.congregations), 'new member cannot read Manduriao');
+update public.congregations set address='Updated venue' where id=:'workspace';
+update public.congregations set address='Must not write' where id='00000000-0000-0000-0000-000000000010';
+select set_config('test.workspace', :'workspace', false);
+do $$ begin
+  update public.congregations set business_witnessing_enabled=true where id=current_setting('test.workspace')::uuid;
+  raise exception 'manager unexpectedly changed BWI settings';
+exception when others then if sqlerrm <> 'congregation_setup_meeting_details_only' then raise; end if; end $$;
+do $$ begin
+  update public.congregations set name='Replacement name' where id=current_setting('test.workspace')::uuid;
+  raise exception 'manager unexpectedly changed verified name';
+exception when others then if sqlerrm <> 'congregation_setup_verified_name' then raise; end if; end $$;
+reset role;
+select public.assert_true((select address='Updated venue' from public.congregations where id=:'workspace'), 'can edit own verified workspace');
+select public.assert_true((select address='Fixture' from public.congregations where name='Manduriao'), 'Manduriao stayed unchanged');
+select public.assert_true((select congregation_id=:'workspace' and group_name is null and not is_congregation_guest and privileges=array['Regular Pioneer'] from public.profiles where id='00000000-0000-0000-0000-000000000002'), 'new membership has no old group, guest or elder rights');

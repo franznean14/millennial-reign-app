@@ -25,10 +25,14 @@ export function CongregationForm({
   canEdit,
   onSubmit,
   busy,
+  setupGrant = false,
+  lockName = false,
 }: {
   initial: Congregation;
   canEdit: boolean;
   busy?: boolean;
+  setupGrant?: boolean;
+  lockName?: boolean;
   onSubmit: (c: Congregation) => Promise<void> | void;
 }) {
   const defaults: Congregation = {
@@ -90,7 +94,7 @@ export function CongregationForm({
           value={form.name ?? ""}
           onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
           required
-          disabled={disable}
+          disabled={disable || lockName}
         />
       </div>
 
@@ -100,6 +104,7 @@ export function CongregationForm({
           id="c-address"
           className="rounded-md border bg-background px-3 py-2"
           placeholder="Street, City"
+          required={setupGrant}
           value={form.address ?? ""}
           onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))}
           disabled={disable}
@@ -168,6 +173,7 @@ export function CongregationForm({
         </div>
       </div>
 
+      {!setupGrant && <>
       <div className="grid gap-1">
         <Label htmlFor="c-gps">GPS</Label>
         <Input
@@ -189,6 +195,7 @@ export function CongregationForm({
         />
       </div>
 
+      {!lockName && (
       <div className="grid gap-1">
         <Label>Business Witnessing</Label>
         <div className="flex items-center justify-between rounded-md border px-3 py-2">
@@ -197,9 +204,12 @@ export function CongregationForm({
         </div>
       </div>
 
+      )}
+      </>}
+
       <div className="flex justify-end gap-2 pt-1">
         <Button type="submit" disabled={disable}>
-          {initial?.id ? "Save changes" : "Create congregation"}
+          {setupGrant ? "Issue setup permission" : "Save changes"}
         </Button>
       </div>
     </form>

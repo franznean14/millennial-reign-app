@@ -1,0 +1,23 @@
+# CONG workspace rollout
+
+Start from the existing CONG SPA, mobile dock, theme and drawer components. Keep the existing Ministry tab under Congregation and both old route links working until the replacement has been used on an installed iPhone. The new dock's Ministry entry leads to the existing contacts and BWI views; it does not change what a user can read.
+
+## First PR: verified independent congregation setup
+
+- Replace the browser's direct congregation insert with an approval tied to one existing confirmed account and exact verified unit. Only an account in the existing protected super-admin table may issue or revoke the approval.
+- Issuance records the verified name, location, evidence reference, meeting schedule, verifier and a seven-day expiry. The recipient sees the approved name and address in Congregation. It is not a public listing or an email invite.
+- Redemption is online only. It rechecks the recipient, issuer, expiry, current membership, name and approval inside one transaction. Record creation, initial membership and grant consumption either all succeed or none do. Repeating confirmation doesn't make a duplicate.
+- During compatibility, profiles still carry one congregation pointer. Do not move someone already assigned, and do not give the initial setup manager elder, admin or roster privileges. The setup manager may update that unit's meeting details only while currently assigned there. The grant is not a staff title.
+- Overlay the existing form and theme, not a second design system. Keep old edit, Home, Account, and BWI paths. A draft migration and a local test are not proof that existing production RLS or offline isolation is complete.
+
+Run `scripts/run-congregation-setup-db-test.sh` with a disposable local PostgreSQL 16 installation. It uses a private socket and synthetic auth users, tests permission failures, denial of direct insert, wrong recipient, expiry, revocation, atomic rollback, replay, and two concurrent accepts. Verify real migration ordering and existing policies in staging as a separate gate before activation. Do not read production records or issue any real permit to test.
+
+## Follow-on changes (ordered by dependency)
+
+1. **Workspace scope and offline cutover.** Inventory every query, RPC, cache, realtime subscription, notification, existing report and export. In particular, inspect the householder owner rule, profile-based congregation lookup and study/visit composite writes. Keep accounts' private records keyed to account; store a stable workspace ID on shared records. Read the membership on every protected server action. Never derive historical ownership from the member’s current profile. Quarantine ambiguous rows rather than guessing their owner. Move workspace selection and workspace-local cache/outbox writes together; prove sign-out, same-user move and replay on a real installed iPhone. Only then allow more than one workspace on an account.
+2. **Hosted groups.** Reuse the same workspace record; add one verified congregation as host. Authorised host managers create directly or approve proposals. No role is inherited from the host into group data. Match authorization both when proposing and when applying. Keep field service rosters inside the workspace; they're not hosted groups.
+3. **Membership moves.** Member or authorised admin starts the move; receiving workspace accepts. Preserve private history. Keep original visits, contacts, reports and assignments in their original workspace. A private study linked to an old workspace visit can keep its count without opening the old visit. A later personal edit cannot remove that shared visit. A pending workspace write stays pointed at its original workspace and must not be redirected when the user reconnects. Re-grant destination roles explicitly.
+4. **Type changes.** Stable workspace ID; two distinct verified elder accounts approve the exact proposal revision. Recheck both approvals before committing. Demotion needs the receiving host’s approval and resolves any hosted child groups first. Promotion ends the old host relationship and its host-only permissions. Keep transition history; never copy ministry records.
+5. **Territories.** Add named boundaries to CONG's existing map implementation. Assign to a publisher or field service roster. Link contact pins to one matching territory, ask on ambiguous matches, and keep historical visits on their original boundary version. Preserve BWI's separate establishments, contacts and map views. Evaluate geometry validation, privacy and map latency locally before a staged rollout.
+
+Production cutover is incomplete until isolation and actual iPhone behaviour are verified. Don’t grant a live pilot account from this branch.
