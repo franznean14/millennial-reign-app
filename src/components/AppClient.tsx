@@ -49,6 +49,7 @@ import { useEstablishmentPushDeepLink } from "@/lib/hooks/use-establishment-push
 import { HomeSection } from "@/components/sections/HomeSection";
 import { BusinessSection, type BusinessSectionProps } from "@/components/sections/BusinessSection";
 import { CongregationSection, type CongregationSectionProps } from "@/components/sections/CongregationSection";
+import { MinistryLandingSection } from "@/components/sections/MinistryLandingSection";
 import { AccountSection } from "@/components/sections/AccountSection";
 import { UnifiedFab } from "@/components/shared/UnifiedFab";
 const HomeSummary = dynamic(() => import("@/components/home/HomeSummary").then(m => m.HomeSummary), { ssr: false });
@@ -122,7 +123,7 @@ export function AppClient() {
   const profilePrivileges = profile?.privileges ?? null;
   
   // Get SPA context for loading state
-  const { setContentLoading, onSectionChange, popNavigation, setCurrentSection, pushNavigation, currentSection } = useSPA();
+  const { setContentLoading, onSectionChange, popNavigation, setCurrentSection, pushNavigation, currentSection, userPermissions } = useSPA();
 
   // App-wide scroll lock: body/html should never scroll; sections provide their own scroll containers
   useEffect(() => {
@@ -318,7 +319,7 @@ export function AppClient() {
   // Congregation state
   const [cong, setCong] = useState<Congregation | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
-  const [mode, setMode] = useState<"create" | "edit">("create");
+  const [setupManager, setSetupManager] = useState<{ userId: string; workspaceId: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [congregationInitialTab, setCongregationInitialTab] = useState<'meetings' | 'ministry' | 'admin' | undefined>(undefined);
   const [congregationTab, setCongregationTab] = useState<'meetings' | 'ministry' | 'admin'>('meetings');
@@ -421,10 +422,6 @@ export function AppClient() {
             writeCachedNavPermissions(id, deriveNavPermissions(profileData));
           }
 
-          if (!congregationData?.id && adminStatus) {
-            setMode("create");
-            setModalOpen(true);
-          }
         } else {
           setIsElderByServer(false);
         }
@@ -548,24 +545,20 @@ export function AppClient() {
     }
   }, [currentSection, userId]);
 
-  // Auto-open congregation form for admins without congregation (with proper timing)
-  const [hasTriedAutoOpen, setHasTriedAutoOpen] = useState(false);
   useEffect(() => {
-    if (currentSection === 'congregation' && admin && !(profile as any)?.congregation_id && !cong?.id && !modalOpen && !hasTriedAutoOpen) {
-      setMode("create");
-      setModalOpen(true);
-      setHasTriedAutoOpen(true);
-    }
-  }, [currentSection, admin, (profile as any)?.congregation_id, cong?.id, modalOpen, hasTriedAutoOpen]);
-
-  // Reset auto-open flag when leaving congregation section
-  useEffect(() => {
-    if (currentSection !== 'congregation') {
-      setHasTriedAutoOpen(false);
-      // Reset initial tab when leaving congregation section
-      setCongregationInitialTab(undefined);
-    }
+    if (currentSection !== "congregation") setCongregationInitialTab(undefined);
   }, [currentSection]);
+
+  useEffect(() => {
+    const workspaceId = cong?.id;
+    if (!userId || !workspaceId || currentSection !== "congregation" || !navigator.onLine) return;
+    let cancelled = false;
+    void (async () => {
+      const { data } = await createSupabaseBrowserClient().rpc("can_manage_my_congregation_setup", { workspace_id: workspaceId });
+      if (!cancelled) setSetupManager(data === true ? { userId, workspaceId } : null);
+    })();
+    return () => { cancelled = true; };
+  }, [cong?.id, currentSection, userId]);
 
   // Business functions
   const loadBusinessData = useCallback(async () => {
@@ -1260,12 +1253,13 @@ export function AppClient() {
   const canEditPioneerPrivilegesOnly =
     !!(profile as any)?.congregation_id && !canEditAccountPrivilegesAndBwi;
 
+  const canManageSetup = !!cong?.id && setupManager?.userId === userId && setupManager.workspaceId === cong.id;
   const canEdit = useMemo(() => {
     if (!userId) return false;
-    if (!cong?.id) return admin;
+    if (!cong?.id) return false;
     const myCong = (profile as any)?.congregation_id;
-    return admin || (isElder && myCong && cong?.id === myCong);
-  }, [userId, profile, cong, admin, isElder]);
+    return admin || canManageSetup || (isElder && myCong && cong?.id === myCong);
+  }, [userId, profile, cong, admin, isElder, canManageSetup]);
 
   const initial: Congregation = cong ?? {
     name: "",
@@ -1381,6 +1375,22 @@ export function AppClient() {
         </>
       );
 
+    case 'ministry':
+      return (
+        <>
+          <MfaPasskeyGate />
+          <MinistryLandingSection
+            congregation={cong?.name ?? null}
+            canOpenBusiness={userPermissions.showBusiness}
+            onHouseToHouse={() => {
+              setCongregationInitialTab("ministry");
+              onSectionChange("congregation");
+            }}
+            onBusiness={() => onSectionChange("business")}
+          />
+        </>
+      );
+
     case 'business':
       return (
         <>
@@ -1458,8 +1468,7 @@ export function AppClient() {
             loadContactDetails={loadCongregationContactDetails}
           modalOpen={modalOpen}
           setModalOpen={setModalOpen}
-          mode={mode}
-          setMode={setMode}
+          setupManager={canManageSetup}
           busy={busy}
           setBusy={setBusy}
           initial={initial}
