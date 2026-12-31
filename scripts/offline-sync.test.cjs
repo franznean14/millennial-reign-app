@@ -24,8 +24,9 @@ function loadModule(file, deps, globals = {}) {
 
 function syncFixture({
   online = true, queue = [], initialCache = new Map(), serverWrite = async () => ({}),
-  flush = async () => [...queue], beforeHydrationResponse = () => {},
+  flush = async () => [...queue], beforeHydrationResponse = () => {}, paused = false, actor = () => "example-user",
 } = {}) {
+  for(const item of queue){if(item.receiptVersion===undefined)item.receiptVersion=1;else if(item.receiptVersion===0)delete item.receiptVersion;}
   const window = new EventTarget();
   const document = new EventTarget();
   document.visibilityState = "visible";
@@ -38,18 +39,18 @@ function syncFixture({
   let nextTimer = 0;
   const supabase = {
     auth: {
-      getSession: async () => ({}),
-      getUser: async () => ({ data: { user: { id: "example-user" } } }),
+      getSession: async () => ({data:{session:{access_token:"verified-test-token-"+actor(),user:{id:actor()}}}}),
+      getUser: async () => ({ data: { user: { id: actor() } } }),
     },
-    rpc: async () => ({ data: { time_zone: "UTC" } }),
+    rpc: async (name,payload) => name==="get_my_profile"?({data:{time_zone:"UTC"}}):serverWrite(name,payload),
     from(table) {
       const query = {
         select: () => query, eq: () => query, gte: () => query, lt: () => query,
-        upsert: (payload) => table === "profiles" ? serverWrite("profile", payload) : {
+        upsert: (payload) => table === "profiles" ? {select:()=>({single:()=>serverWrite("profile",payload)})} : {
           select: () => serverWrite("daily", payload),
         },
         delete: () => query,
-        in: (_column, dates) => serverWrite("delete", dates),
+        in: (_column, dates) => ({select:()=>serverWrite("delete",dates)}),
         order: async () => {
           reads.push("year");
           beforeHydrationResponse();
@@ -62,7 +63,7 @@ function syncFixture({
   const { initOfflineSync } = loadModule("src/lib/offline/sync.ts", {
     "./store": {
       outboxReadAll: async () => { reads.push("outbox"); return flush(); },
-      outboxRemove: async (id) => queue.splice(queue.findIndex((entry) => entry.id === id), 1),
+      outboxAcknowledge: async batch=>{if(!batch.every(row=>queue.some(q=>JSON.stringify(q)===JSON.stringify(row))))return false;for(const row of batch)queue.splice(queue.findIndex(q=>q.id===row.id),1);return true;},
       cacheGet: async (key) => initialCache.get(key) ?? null,
       cacheSet: async (key, value) => initialCache.set(key, value),
       cacheSetMany: async (entries) => reads.push(...entries.map(([key]) => key)),
@@ -75,10 +76,12 @@ function syncFixture({
         return true;
       },
     },
-    "@/lib/supabase/client": { createSupabaseBrowserClient: () => supabase },
+    "@/lib/supabase/client": { createSupabaseBrowserClient: () => supabase,createOutboxWriteClient:token=>{assert.equal(token,"verified-test-token-"+actor());return supabase;} },
+    "./write-receipts":loadModule("src/lib/offline/write-receipts.ts",{}),
     "@/lib/db/dailyRecords": { normalizeDailyHours: (value) => value },
   }, {
     window, document, navigator, location: { origin: "http://localhost" },
+    localStorage:{getItem:()=>paused?"1":null},
     fetch: async () => ({}), AbortController, CustomEvent,
     setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer; },
     clearTimeout(timer) { timers.delete(timer); },
@@ -144,7 +147,7 @@ for (const [op, type, key, optimistic, payload] of [
   ["delete", "delete_daily", dailyKey, null, { date: "2026-09-01", user_id: "example-user" }],
 ]) {
   test(`resolved ${op} rejection keeps the outbox and local cache until acknowledgment`, async () => {
-    const queue = [{ id: 1, type, payload }];
+    const queue = [{ id: 1, type, payload, ...(type==="upsert_profile"?{owner:"example-user"}:{}) }];
     const cache = new Map([[key, optimistic]]);
     let fails = true;
     const f = syncFixture({
@@ -153,7 +156,7 @@ for (const [op, type, key, optimistic, payload] of [
         assert.equal(kind, op);
         return fails
           ? { data: null, error: { message: "write rejected" } }
-          : { data: kind === "daily" ? value : null, error: null };
+          : { data: kind === "daily" ? value : kind==="delete"?value.map(date=>({user_id:"example-user",date})):{id:"example-user"}, error: null };
       },
     });
     await f.advance();
@@ -182,6 +185,56 @@ test("daily writes with no acknowledged row stay queued", async () => {
   f.cleanup();
 });
 
+test("partial/malformed/wrong-owner/value-mismatched receipts retain whole batch",async()=>{
+ const pairs=[{id:1,type:"upsert_daily",payload:{user_id:"example-user",date:"2026-09-01",hours:2,bible_studies:["visit:a"],note:"x"}},{id:2,type:"upsert_daily",payload:{user_id:"example-user",date:"2026-09-02",hours:3,bible_studies:[],note:null}}];
+ for(const bad of [[],[pairs[0].payload],[pairs[0].payload,pairs[0].payload],[pairs[0].payload,{...pairs[1].payload,user_id:"other"}],[pairs[0].payload,{...pairs[1].payload,hours:99}],[{...pairs[0].payload,bible_studies:[]},pairs[1].payload]]){
+  const queue=structuredClone(pairs);const f=syncFixture({queue,serverWrite:async()=>({data:bad,error:null})});await f.advance();assert.equal(queue.length,2);assert.deepEqual(f.events,[]);f.cleanup();
+ }
+});
+test("delete requires exact returned owner/date; zero or wrong rows retain",async()=>{
+ for(const bad of [null,[],[{user_id:"other",date:"2026-09-01"}],[{user_id:"example-user",date:"2026-09-02"}]]){
+  const queue=[{id:1,type:"delete_daily",payload:{user_id:"example-user",date:"2026-09-01"}}];
+  const f=syncFixture({queue,serverWrite:async()=>({data:bad,error:null})});await f.advance();assert.equal(queue.length,1);f.cleanup();
+ }
+});
+test("unbound and other-account drafts never replay; unbound linked day blocks dependent upsert",async()=>{
+ const queue=[{id:1,type:"upsert_daily",payload:{user_id:"other",date:"2026-09-01",hours:1}},
+ {id:2,type:"upsert_profile",payload:{first_name:"Unbound"}},
+ {id:3,type:"add_bible_study_with_visit",payload:{p_visit_id:"visit-a",p_visit_date:"2026-09-01"}},
+ {id:4,type:"upsert_daily",payload:{user_id:"example-user",date:"2026-09-01",hours:2}}];
+ const f=syncFixture({queue,serverWrite:async()=>{throw new Error("must not send");}});await f.advance();assert.equal(queue.length,4);assert.deepEqual(f.events,[]);f.cleanup();
+});
+test("owned same-day edits retain queue order; exact linked receipt required",async()=>{
+ const day="2026-09-01",owner="example-user",visit="visit-a";
+ const queue=[{id:1,type:"upsert_daily",payload:{user_id:owner,date:day,hours:2}},
+ {id:2,type:"add_bible_study_with_visit",owner,payload:{p_visit_id:visit,p_visit_date:day}},
+ {id:3,type:"upsert_daily",payload:{user_id:owner,date:day,hours:3,bible_studies:["visit:"+visit]}},
+ {id:4,type:"delete_bible_study_with_visit",owner,payload:{p_visit_id:visit,p_visit_date:day}}];
+ const calls=[];
+ const f=syncFixture({queue,serverWrite:async(kind,value)=>{calls.push(kind);return kind==="daily"?{data:value,error:null}:{data:[{visit_id:visit,daily_record:{user_id:owner,date:day,bible_studies:kind.startsWith("add")?["visit:"+visit]:[]}}],error:null};}});
+ await f.advance();assert.deepEqual(calls,["daily","add_bible_study_with_visit","daily","delete_bible_study_with_visit"]);assert.equal(queue.length,0);f.cleanup();
+});
+test("linked missing/wrong receipt keeps command and blocks dependent later write",async()=>{
+ for(const bad of [[],[{visit_id:"wrong",daily_record:{user_id:"example-user",date:"2026-09-01",bible_studies:[]}}],[{visit_id:"v",daily_record:null}],[{visit_id:"v",daily_record:{user_id:"example-user",date:"2026-09-01",bible_studies:[]}}]]){
+  const queue=[{id:1,type:"add_bible_study_with_visit",owner:"example-user",payload:{p_visit_id:"v",p_visit_date:"2026-09-01"}},{id:2,type:"upsert_daily",payload:{user_id:"example-user",date:"2026-09-01",hours:1}}];
+  const calls=[];const f=syncFixture({queue,serverWrite:async(kind)=>{calls.push(kind);return {data:bad,error:null};}});await f.advance();assert.deepEqual(calls,["add_bible_study_with_visit"]);assert.equal(queue.length,2);f.cleanup();
+ }
+});
+test("local recovery pause retains field requests; exact account-switch response not acknowledged",async()=>{
+ const q={id:1,type:"upsert_daily",payload:{user_id:"example-user",date:"2026-09-01",hours:2}};
+ let queue=[q];let f=syncFixture({queue,paused:true,serverWrite:async()=>{throw new Error("must not send");}});await f.advance();assert.equal(queue.length,1);f.cleanup();
+ let owner="example-user";queue=[q];f=syncFixture({queue,actor:()=>owner,serverWrite:async(kind,payload)=>{owner="other";return{data:payload,error:null};}});await f.advance();assert.equal(queue.length,1);assert.deepEqual(f.events,[]);f.cleanup();
+});
+test("pre-upgrade whole-day and linked drafts retain exact old payloads before replay",async()=>{
+ const owner="example-user",day="2026-09-01";
+ const queue=[{id:1,type:"upsert_daily",receiptVersion:0,payload:{user_id:owner,date:day,hours:2}},
+ {id:2,type:"delete_daily",receiptVersion:0,payload:{user_id:owner,date:"2026-09-02"}},
+ {id:3,type:"add_bible_study_with_visit",receiptVersion:0,owner,payload:{p_visit_id:"legacy",p_visit_date:day}},
+ {id:4,type:"upsert_daily",payload:{user_id:owner,date:day,hours:3}},
+ {id:5,type:"upsert_daily",payload:{user_id:owner,date:"2026-09-03",hours:4}}];
+ const calls=[];const f=syncFixture({queue,serverWrite:async(kind,payload)=>{calls.push(payload);return{data:payload,error:null};}});
+ await f.advance();assert.deepEqual(queue.map(x=>x.id),[1,2,3,4]);assert.equal(calls.length,1);assert.equal(calls[0][0].date,"2026-09-03");assert.ok(!("receiptVersion" in queue[0]));assert.ok(!("revision" in queue[0].payload));f.cleanup();
+});
 test("an edit queued while the server snapshot is in flight wins over hydration", async () => {
   const queue = [];
   const optimistic = { user_id: "example-user", date: "2026-09-01", hours: 8 };

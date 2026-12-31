@@ -1,6 +1,7 @@
 "use client";
 
 import { createBrowserClient } from "@supabase/ssr";
+import {createClient} from "@supabase/supabase-js";
 
 export const createSupabaseBrowserClient = () => {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL as string;
@@ -38,3 +39,15 @@ export const createSupabaseBrowserClient = () => {
     },
   });
 };
+
+/** Data-only replay client pinned to the exact verified session JWT. It
+ * never picks up another account's cookie if the browser switches users.
+ * The normal auth client continues to own all session management. */
+export function createOutboxWriteClient(accessToken:string){
+  const url=process.env.NEXT_PUBLIC_SUPABASE_URL as string;
+  const publicKey=process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY as string;
+  if(!url||!publicKey||!accessToken)throw new Error("No verified outbox session");
+  return createClient(url,publicKey,{accessToken:async()=>accessToken,
+    auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false},
+  });
+}

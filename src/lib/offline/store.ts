@@ -5,10 +5,14 @@
 // UnknownError ("Failed to delete record from object store") under concurrent
 // cacheSet/cacheDelete bursts from home summary, profile, theme, etc.
 
-type OutboxItem = {
+export type OutboxItem = {
   id?: number;
   type: "upsert_profile" | "upsert_daily" | "delete_daily" | "add_bible_study_with_visit" | "delete_bible_study_with_visit";
   payload: any;
+  /** New entries bind actor outside the RPC payload; historical entries remain unbound. */
+  owner?: string;
+  /** Absent on pre-upgrade requests: retain for explicit review, never auto-replay. */
+  receiptVersion?: 1;
   createdAt: number;
 };
 
@@ -153,19 +157,22 @@ export async function cacheDelete(key: string): Promise<void> {
   );
 }
 
-export async function outboxEnqueue(item: Omit<OutboxItem, "id" | "createdAt">) {
+export async function outboxEnqueue(item: Omit<OutboxItem, "id" | "createdAt" | "receiptVersion">) {
   return enqueueWrite(
     () =>
       new Promise<number>((resolve, reject) => {
         void ensureDb().then(
           (db) => {
-            const entry: OutboxItem = { ...item, createdAt: Date.now() };
+            const entry: OutboxItem = { ...item, createdAt: Date.now(), receiptVersion:1 };
             const tx = db.transaction(OUTBOX_STORE, "readwrite");
             let newId: number | undefined;
             tx.onerror = () => reject(tx.error ?? new Error("outboxEnqueue transaction failed"));
             tx.onabort = () => reject(tx.error ?? new Error("outboxEnqueue transaction aborted"));
             tx.oncomplete = () => {
-              if (newId !== undefined) resolve(newId);
+              if (newId !== undefined) {
+                try{window.dispatchEvent(new CustomEvent("field-service-outbox-changed"));}catch{}
+                resolve(newId);
+              }
               else reject(new Error("outbox enqueue missing auto-increment key"));
             };
             const store = tx.objectStore(OUTBOX_STORE);
@@ -207,7 +214,7 @@ export async function outboxRemove(id: number) {
             const tx = db.transaction(OUTBOX_STORE, "readwrite");
             tx.onerror = () => reject(tx.error ?? new Error("outboxRemove transaction failed"));
             tx.onabort = () => reject(tx.error ?? new Error("outboxRemove transaction aborted"));
-            tx.oncomplete = () => resolve();
+            tx.oncomplete = () => {try{window.dispatchEvent(new CustomEvent("field-service-outbox-changed"));}catch{};resolve();};
             const store = tx.objectStore(OUTBOX_STORE);
             const req = store.delete(id);
             req.onerror = () => reject(req.error ?? tx.error);
@@ -216,4 +223,33 @@ export async function outboxRemove(id: number) {
         );
       })
   );
+}
+
+/** Acknowledge only the immutable entries that were actually sent. */
+export async function outboxAcknowledge(expected: readonly OutboxItem[]):Promise<boolean>{
+  if(!expected.length||expected.some(e=>typeof e.id!=="number"))return false;
+  return enqueueWrite(async()=>{
+    const db=await ensureDb();
+    return new Promise<boolean>((resolve,reject)=>{
+      const tx=db.transaction(OUTBOX_STORE,"readwrite"),store=tx.objectStore(OUTBOX_STORE);
+      let confirmed=false,remaining=expected.length,valid=true;
+      tx.onerror=()=>reject(tx.error??new Error("Outbox acknowledgment failed"));
+      tx.onabort=()=>reject(tx.error??new Error("Outbox acknowledgment aborted"));
+      tx.oncomplete=()=>{
+        if(confirmed){try{window.dispatchEvent(new CustomEvent("field-service-outbox-changed"));}catch{}}
+        resolve(confirmed);
+      };
+      for(const item of expected){
+        const request=store.get(item.id!);
+        request.onsuccess=()=>{
+          valid &&= JSON.stringify(request.result)===JSON.stringify(item);
+          if(--remaining===0&&valid){
+            for(const entry of expected)store.delete(entry.id!);
+            confirmed=true;
+          }
+        };
+        request.onerror=()=>reject(request.error??new Error("Outbox acknowledgment read failed"));
+      }
+    });
+  });
 }
