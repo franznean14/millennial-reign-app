@@ -1,4 +1,7 @@
 "use client";
+import {LegacyFieldServiceRecovery} from "@/components/fieldservice/LegacyFieldServiceRecovery";
+import {LegacyDayHoldNotice} from "@/components/fieldservice/LegacyDayHoldNotice";
+import {useLegacyDayHold} from "@/lib/hooks/use-legacy-day-hold";
 
 import { useEffect, useState, useMemo, useRef } from "react";
 import NumberFlow from "@number-flow/react";
@@ -91,6 +94,8 @@ export function DesktopHomeSummary({
   const [view, setView] = useState<Date>(new Date());
   const [mode, setMode] = useState<"days"|"months"|"years">("days");
   const [date, setDate] = useState<string>(toLocalStr(new Date()));
+  const legacyHold=useLegacyDayHold(userId,date);
+  const legacyHoldRef=useRef(true);legacyHoldRef.current=legacyHold.blocked;
   const [hours, setHours] = useState<string>("");
   const [formStudies, setFormStudies] = useState<string[]>([]);
   const [note, setNote] = useState<string>("");
@@ -274,8 +279,10 @@ export function DesktopHomeSummary({
   };
 
   const scheduleSave = () => {
+    if(legacyHoldRef.current)return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(async () => {
+      if(legacyHoldRef.current)return;
       const payload = {
         user_id: userId,
         date,
@@ -306,6 +313,7 @@ export function DesktopHomeSummary({
   };
 
   const addStudy = (name: string) => {
+    if(legacyHoldRef.current)return;
     const trimmed = name.trim();
     if (!trimmed) return;
     if (formStudies.includes(trimmed)) return;
@@ -314,6 +322,7 @@ export function DesktopHomeSummary({
   };
 
   const removeStudy = (name: string) => {
+    if(legacyHoldRef.current)return;
     setFormStudies((s) => s.filter((n) => n !== name));
     setDirty(true);
   };
@@ -361,14 +370,14 @@ export function DesktopHomeSummary({
   }, [view]);
 
   useEffect(() => {
-    if (dirty) {
+    if (dirty && !legacyHold.blocked) {
       scheduleSave();
       if (notifyRef.current) clearTimeout(notifyRef.current);
       notifyRef.current = setTimeout(() => {
         toast.success("Saving...");
       }, 500);
     }
-  }, [dirty, hours, formStudies, note]);
+  }, [dirty, hours, formStudies, note,legacyHold.blocked]);
 
   // Subscribe to realtime updates
   useEffect(() => {
@@ -809,6 +818,8 @@ export function DesktopHomeSummary({
               </div>
             </button>
 
+            <LegacyFieldServiceRecovery key={userId} owner={userId}/>
+            <LegacyDayHoldNotice hold={legacyHold} onRefresh={r=>{setHours(r?String(r.hours):"");setFormStudies(r?.bible_studies??[]);setNote(r?.note??"");setDirty(false);void loadMonthMarks();}}/>
             {/* Calendar */}
             <div>
               <div className="flex items-center justify-between pb-3">
@@ -897,12 +908,12 @@ export function DesktopHomeSummary({
             </div>
 
             {/* Form Fields */}
-            <div>
+            <fieldset disabled={legacyHold.blocked} className="min-w-0">
               <div className="space-y-4">
               <div className="grid gap-3 text-sm place-items-center">
                 <span className={cn("opacity-80 dark:opacity-100", studyBibleDarkClasses.muted)}>Hours</span>
                 <NumberFlowInput
-                  value={parseInt(hours) || 0}
+                  value={Number(hours) || 0}
                   onChange={(newValue) => {
                     setHours(String(newValue));
                     setDirty(true);
@@ -955,7 +966,7 @@ export function DesktopHomeSummary({
                 />
               </div>
             </div>
-            </div>
+            </fieldset>
           </div>
         </CardContent>
       </Card>
