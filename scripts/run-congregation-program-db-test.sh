@@ -18,4 +18,11 @@ wait "$pa" || a=$?
 wait "$pb" || b=$?
 if [ "$a" = 0 ]; then [ "$b" != 0 ]; grep -q duty_revision_conflict "$root/b.err"; else [ "$b" = 0 ]; grep -q duty_revision_conflict "$root/a.err"; fi
 "$PG_BIN/psql" -Xq -v ON_ERROR_STOP=1 -c "select public.assert_true((select revision=4 from cong_private.duty_occurrences where id='$meeting'),'one mixed CAS winner'), public.assert_true(((select count(*) from cong_private.duty_events where occurrence_id='$meeting' and action='assign')+(select count(*) from cong_private.program_events where occurrence_id='$meeting' and action='assign'))=1,'one mixed ledger event');" >/dev/null
-echo "Shared meeting program database checks passed (including mixed duty/program CAS)."
+# Two simultaneous automatic openings must prepare one identical week,
+# not duplicate occurrences or activation audit events.
+auto_week=$("$PG_BIN/psql" -XqAt -v ON_ERROR_STOP=1 -c "select (date_trunc('week',now() at time zone 'Asia/Manila')::date+35)::text")
+"$PG_BIN/psql" -XqAt -v ON_ERROR_STOP=1 -c "$prefix select public.ensure_primary_program_week('00000000-0000-0000-0000-000000000010','$auto_week');" >"$root/auto-a" 2>"$root/auto-a.err" & pa=$!
+"$PG_BIN/psql" -XqAt -v ON_ERROR_STOP=1 -c "$prefix select public.ensure_primary_program_week('00000000-0000-0000-0000-000000000010','$auto_week');" >"$root/auto-b" 2>"$root/auto-b.err" & pb=$!
+wait "$pa"; wait "$pb"
+"$PG_BIN/psql" -Xq -v ON_ERROR_STOP=1 -c "select public.assert_true((select count(*)=2 and bool_and(revision=2 and stage='draft') from cong_private.duty_occurrences where congregation_id='00000000-0000-0000-0000-000000000010' and week_start='$auto_week'),'concurrent automatic week exact two drafts'),public.assert_true((select count(*)=2 from cong_private.program_events e join cong_private.duty_occurrences o on o.congregation_id=e.congregation_id and o.id=e.occurrence_id where o.week_start='$auto_week' and e.action='activate'),'concurrent automatic week activation once');" >/dev/null
+echo "Shared meeting program database checks passed (mixed CAS and concurrent weekly auto-prepare)."

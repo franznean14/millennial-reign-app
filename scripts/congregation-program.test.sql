@@ -100,6 +100,7 @@ values ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 \ir ../supabase/migrations/20270101141000_primary_weekly_duties.sql
 \ir ../supabase/migrations/20270101141100_primary_meeting_program.sql
 \ir ../supabase/migrations/20270101161700_owner_meeting_pilot.sql
+\ir ../supabase/migrations/20270101163300_automatic_program_week.sql
 insert into auth.users(id,email,email_confirmed_at,is_anonymous)
 select lpad(i::text,32,'0')::uuid,'p'||i||'@example.test',now(),false from generate_series(12,15) i;
 insert into public.profiles(id,congregation_id,first_name,last_name,privileges)
@@ -427,5 +428,60 @@ select public.assert_true(not exists(select 1 from cong_private.program_authorit
 delete from public.admin_users where user_id='00000000-0000-0000-0000-000000000001';
 set role authenticated;
 do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'removed admin pilot'; exception when insufficient_privilege then null; end $$;
+reset role;
+rollback;
+
+-- Automatic weekly preparation: no API-scope broadening, no assignments,
+-- no publication, no past creation and no overwriting existing exceptions.
+begin;
+select set_config('test.auto',(current_setting('test.w')::date+14)::text,false);
+select set_config('test.exception',(current_setting('test.w')::date+21)::text,false);
+select set_config('test.past',(current_setting('test.w')::date-14)::text,false);
+select set_config('test.future',(current_setting('test.w')::date+112)::text,false);
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+select set_config('test.jwt',jsonb_build_object('aal','aal2','iat',extract(epoch from now())::bigint,'exp',extract(epoch from now()+interval '1 hour')::bigint)::text,false);
+select public.assert_true(public.ensure_primary_program_week(current_setting('test.a')::uuid,current_setting('test.auto')::date)->>'preparation_status'='ready','authorized planner auto builds regular week');
+select public.assert_true(jsonb_array_length(public.ensure_primary_program_week(current_setting('test.a')::uuid,current_setting('test.auto')::date)->'meetings')=2,'repeat is idempotent and both meetings exist');
+reset role;
+select public.assert_true((select count(*)=2 and bool_and(revision=2 and stage='draft' and published_revision is null) from cong_private.duty_occurrences where congregation_id=current_setting('test.a')::uuid and week_start=current_setting('test.auto')::date),'exactly two pristine draft occurrences and revisions');
+select public.assert_true((select bool_and(o.meeting_at=case o.meeting_type when 'midweek' then (o.week_start+2+time '19:00') at time zone 'Asia/Manila' else (o.week_start+6+time '10:00') at time zone 'Asia/Manila' end) from cong_private.duty_occurrences o where congregation_id=current_setting('test.a')::uuid and week_start=current_setting('test.auto')::date),'exact configured weekday/time/timezone');
+select public.assert_true((select count(*)=9 and bool_and(s.member_id is null and s.published_member_id is null) from cong_private.program_slots s join cong_private.duty_occurrences o on o.congregation_id=s.congregation_id and o.id=s.occurrence_id where o.congregation_id=current_setting('test.a')::uuid and o.week_start=current_setting('test.auto')::date),'fixed program slots saved blank');
+select public.assert_true((select count(*)=2 from cong_private.program_events e join cong_private.duty_occurrences o on o.congregation_id=e.congregation_id and o.id=e.occurrence_id where o.week_start=current_setting('test.auto')::date and e.action='activate'),'activation ledger exactly once');
+set role authenticated;
+select public.assert_true(public.ensure_primary_program_week(current_setting('test.a')::uuid,current_setting('test.past')::date)->>'preparation_status'='outside_window','historical week not created');
+select public.assert_true(public.ensure_primary_program_week(current_setting('test.a')::uuid,current_setting('test.future')::date)->>'preparation_status'='outside_window','unbounded future week not created');
+select set_config('test.exception.id',public.generate_primary_duty_meeting(current_setting('test.a')::uuid,current_setting('test.exception')::date,'midweek')::text,false);
+select public.set_primary_duty_exception(current_setting('test.a')::uuid,current_setting('test.exception.id')::uuid,1,'convention',null,true);
+select public.assert_true(public.ensure_primary_program_week(current_setting('test.a')::uuid,current_setting('test.exception')::date)->>'preparation_status'='exception_review','cancelled or special week stays untouched');
+reset role;
+select public.assert_true((select count(*)=1 and bool_and(cancelled and revision=2) from cong_private.duty_occurrences where congregation_id=current_setting('test.a')::uuid and week_start=current_setting('test.exception')::date),'cancelled meeting not resurrected or sibling invented');
+savepoint no_zone;
+delete from cong_private.duty_settings where congregation_id=current_setting('test.a')::uuid;
+set role authenticated;
+select public.assert_true(public.ensure_primary_program_week(current_setting('test.a')::uuid,current_setting('test.auto')::date+14)->>'preparation_status'='timezone_required','unknown timezone never guessed');
+reset role;
+select public.assert_true(not exists(select 1 from cong_private.duty_occurrences where congregation_id=current_setting('test.a')::uuid and week_start=current_setting('test.auto')::date+14),'unknown timezone writes no occurrences');
+rollback to savepoint no_zone;
+set role authenticated;
+do $$ begin perform public.ensure_primary_program_week(current_setting('test.b')::uuid,current_setting('test.auto')::date); raise exception 'cross-scope automatic preparation'; exception when insufficient_privilege then null; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000002',false);
+do $$ begin perform public.ensure_primary_program_week(current_setting('test.a')::uuid,current_setting('test.auto')::date); raise exception 'helper automatic preparation'; exception when insufficient_privilege then null; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+select set_config('test.jwt',jsonb_build_object('aal','aal1','iat',extract(epoch from now())::bigint,'exp',extract(epoch from now()+interval '1 hour')::bigint)::text,false);
+do $$ begin perform public.ensure_primary_program_week(current_setting('test.a')::uuid,current_setting('test.auto')::date); raise exception 'AAL1 automatic preparation'; exception when insufficient_privilege then null; end $$;
+
+select set_config('test.jwt',jsonb_build_object('aal','aal2','iat',extract(epoch from now())::bigint,'exp',extract(epoch from now()+interval '1 hour')::bigint)::text,false);
+-- Existing differently imported midweek remains intact; remaining eligible
+-- weeks receive unassigned parts; second run is a no-op.
+select set_config('test.issue.batch',public.prepare_primary_workbook_issue(current_setting('test.a')::uuid,current_setting('test.i')::uuid)::text,false);
+select public.assert_true(exists(select 1 from jsonb_array_elements(current_setting('test.issue.batch')::jsonb->'weeks') x where x->>'status'='saved'),'future blank workbook drafts saved');
+select public.assert_true(exists(select 1 from jsonb_array_elements(current_setting('test.issue.batch')::jsonb->'weeks') x where x->>'status'='preserved'),'existing different import preserved');
+select public.assert_true(not exists(select 1 from jsonb_array_elements(public.prepare_primary_workbook_issue(current_setting('test.a')::uuid,current_setting('test.i')::uuid)->'weeks') x where x->>'status'='saved'),'second issue preparation is idempotent');
+reset role;
+select public.assert_true((select import_id=current_setting('test.k')::uuid from cong_private.program_plans where congregation_id=current_setting('test.a')::uuid and occurrence_id=current_setting('test.m')::uuid),'existing different workbook unchanged');
+select public.assert_true(not exists(select 1 from cong_private.program_slots s join cong_private.program_plans p on p.congregation_id=s.congregation_id and p.occurrence_id=s.occurrence_id join cong_private.duty_occurrences o on o.congregation_id=s.congregation_id and o.id=s.occurrence_id where s.congregation_id=current_setting('test.a')::uuid and p.import_id=current_setting('test.i')::uuid and s.slot_key like 'part:%' and (s.member_id is not null or s.published_member_id is not null or o.stage<>'draft')),'all newly attached workbook parts unassigned drafts');
+set role authenticated;
+do $$ begin perform public.prepare_primary_workbook_issue(current_setting('test.b')::uuid,current_setting('test.i')::uuid); raise exception 'cross-scope batch'; exception when insufficient_privilege then null; end $$;
 reset role;
 rollback;
