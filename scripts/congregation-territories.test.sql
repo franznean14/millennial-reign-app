@@ -66,7 +66,10 @@ begin if p is distinct from true then raise exception 'Assertion failed: %', lab
 
 \ir ../supabase/migrations/20261221095135_verified_congregation_setup.sql
 \ir ../supabase/migrations/20270101110622_additional_congregation_setup.sql
-\ir ../supabase/migrations/20270101125709_geographic_territories_primary.sql
+create policy "Profiles: Insert own" on public.profiles for insert with check(id=auth.uid());
+grant insert on public.profiles to authenticated,anon;
+\ir ../supabase/migrations/20270101131005_profile_insert_scope_guard.sql
+\ir ../supabase/migrations/20270101131800_geographic_territories_primary.sql
 
 insert into auth.users(id,email,email_confirmed_at,is_anonymous)
 select lpad(i::text,32,'0')::uuid,'p'||i||'@example.test',case when i=8 then null else now() end,i=9
