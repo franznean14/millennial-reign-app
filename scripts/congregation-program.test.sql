@@ -101,6 +101,7 @@ values ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 \ir ../supabase/migrations/20270101141100_primary_meeting_program.sql
 \ir ../supabase/migrations/20270101161700_owner_meeting_pilot.sql
 \ir ../supabase/migrations/20270101163300_automatic_program_week.sql
+\ir ../supabase/migrations/20270101164231_recurring_meeting_schedule.sql
 insert into auth.users(id,email,email_confirmed_at,is_anonymous)
 select lpad(i::text,32,'0')::uuid,'p'||i||'@example.test',now(),false from generate_series(12,15) i;
 insert into public.profiles(id,congregation_id,first_name,last_name,privileges)
@@ -483,5 +484,62 @@ select public.assert_true((select import_id=current_setting('test.k')::uuid from
 select public.assert_true(not exists(select 1 from cong_private.program_slots s join cong_private.program_plans p on p.congregation_id=s.congregation_id and p.occurrence_id=s.occurrence_id join cong_private.duty_occurrences o on o.congregation_id=s.congregation_id and o.id=s.occurrence_id where s.congregation_id=current_setting('test.a')::uuid and p.import_id=current_setting('test.i')::uuid and s.slot_key like 'part:%' and (s.member_id is not null or s.published_member_id is not null or o.stage<>'draft')),'all newly attached workbook parts unassigned drafts');
 set role authenticated;
 do $$ begin perform public.prepare_primary_workbook_issue(current_setting('test.b')::uuid,current_setting('test.i')::uuid); raise exception 'cross-scope batch'; exception when insufficient_privilege then null; end $$;
+reset role;
+rollback;
+
+-- Recurring schedule changes use current verified Elder auth and CAS, never
+-- rewrite any existing generated occurrences or published rows.
+begin;
+select set_config('test.schedule.week',(current_setting('test.w')::date+14)::text,false);
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+select set_config('test.schedule.old',public.list_primary_recurring_schedule(current_setting('test.a')::uuid)::text,false);
+select public.assert_true(current_setting('test.schedule.old')::jsonb->>'midweek_start'='19:00:00','reads existing canonical schedule');
+select public.ensure_primary_program_week(current_setting('test.a')::uuid,current_setting('test.schedule.week')::date);
+reset role;
+select set_config('test.schedule.occurrences',(select jsonb_agg(to_jsonb(o) order by o.id)::text from cong_private.duty_occurrences o where o.congregation_id=current_setting('test.a')::uuid),false);
+set role authenticated;
+select set_config('test.schedule.new',public.save_primary_recurring_schedule(current_setting('test.a')::uuid,current_setting('test.schedule.old')::jsonb->>'revision',4,time '18:30',6,time '14:30',120,'Asia/Manila')::text,false);
+select public.assert_true(current_setting('test.schedule.new')::jsonb->>'midweek_day'='4' and current_setting('test.schedule.new')::jsonb->>'weekend_day'='6' and current_setting('test.schedule.new')::jsonb->>'revision'<>current_setting('test.schedule.old')::jsonb->>'revision','save exact schedule with a new revision');
+do $$ begin perform public.save_primary_recurring_schedule(current_setting('test.a')::uuid,current_setting('test.schedule.old')::jsonb->>'revision',3,time '19:00',0,time '10:00',105,'Asia/Manila'); raise exception 'stale schedule update'; exception when serialization_failure then null; end $$;
+do $$ begin perform public.save_primary_recurring_schedule(current_setting('test.a')::uuid,current_setting('test.schedule.new')::jsonb->>'revision',6,time '18:30',6,time '14:30',120,'Asia/Manila'); raise exception 'invalid day allowed'; exception when invalid_parameter_value then null; end $$;
+do $$ begin perform public.save_primary_recurring_schedule(current_setting('test.a')::uuid,current_setting('test.schedule.new')::jsonb->>'revision',4,time '24:00',6,time '14:30',120,'Asia/Manila'); raise exception 'invalid time allowed'; exception when invalid_parameter_value then null; end $$;
+do $$ begin perform public.save_primary_recurring_schedule(current_setting('test.a')::uuid,current_setting('test.schedule.new')::jsonb->>'revision',4,time '18:30',6,time '14:30',241,'Asia/Manila'); raise exception 'invalid duration allowed'; exception when invalid_parameter_value then null; end $$;
+do $$ begin perform public.save_primary_recurring_schedule(current_setting('test.a')::uuid,current_setting('test.schedule.new')::jsonb->>'revision',4,time '18:30',6,time '14:30',120,'Not/AZone'); raise exception 'invalid zone allowed'; exception when invalid_parameter_value then null; end $$;
+do $$ begin perform public.save_primary_recurring_schedule(current_setting('test.a')::uuid,current_setting('test.schedule.new')::jsonb->>'revision',4,time '18:30',6,time '14:30',120,'UTC'); raise exception 'configured zone silently changed'; exception when serialization_failure then null; end $$;
+select public.assert_true(public.save_primary_recurring_schedule(current_setting('test.a')::uuid,current_setting('test.schedule.new')::jsonb->>'revision',4,time '18:30',6,time '14:30',120,'Asia/Manila')->>'revision'=current_setting('test.schedule.new')::jsonb->>'revision','no-op save retains revision');
+reset role;
+select public.assert_true((select jsonb_agg(to_jsonb(o) order by o.id)::text from cong_private.duty_occurrences o where o.congregation_id=current_setting('test.a')::uuid)=current_setting('test.schedule.occurrences'),'all existing meetings unchanged byte-for-byte');
+set role authenticated;
+select public.ensure_primary_program_week(current_setting('test.a')::uuid,current_setting('test.schedule.week')::date+7);
+reset role;
+select public.assert_true((select count(*)=2 and bool_and(o.meeting_at=case o.meeting_type when 'midweek' then (o.week_start+3+time '18:30') at time zone 'Asia/Manila' else (o.week_start+5+time '14:30') at time zone 'Asia/Manila' end and o.end_at=o.meeting_at+interval '120 minutes') from cong_private.duty_occurrences o where o.congregation_id=current_setting('test.a')::uuid and o.week_start=current_setting('test.schedule.week')::date+7),'new drafts pick up saved day, time, duration');
+set role authenticated;
+do $$ begin perform public.list_primary_recurring_schedule(current_setting('test.b')::uuid); raise exception 'cross congregation read'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.save_primary_recurring_schedule(current_setting('test.b')::uuid,current_setting('test.schedule.new')::jsonb->>'revision',4,time '18:30',6,time '14:30',120,'Asia/Manila'); raise exception 'cross congregation save'; exception when insufficient_privilege then null; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000002',false);
+do $$ begin perform public.save_primary_recurring_schedule(current_setting('test.a')::uuid,current_setting('test.schedule.new')::jsonb->>'revision',4,time '18:30',6,time '14:30',120,'Asia/Manila'); raise exception 'helper save'; exception when insufficient_privilege then null; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+select set_config('test.jwt', jsonb_build_object('aal','aal1','iat',extract(epoch from now())::bigint,'exp',extract(epoch from now()+interval '1 hour')::bigint)::text,false);
+do $$ begin perform public.save_primary_recurring_schedule(current_setting('test.a')::uuid,current_setting('test.schedule.new')::jsonb->>'revision',4,time '18:30',6,time '14:30',120,'Asia/Manila'); raise exception 'AAL1 save'; exception when insufficient_privilege then null; end $$;
+reset role;
+rollback;
+
+-- A legacy schedule update and first timezone configuration also participate
+-- in the observed-state fingerprint; no hidden timezone guess.
+begin;
+select set_config('test.jwt', jsonb_build_object('aal','aal2','iat',extract(epoch from now())::bigint,'exp',extract(epoch from now()+interval '1 hour')::bigint)::text,false);
+delete from cong_private.duty_settings where congregation_id=current_setting('test.a')::uuid;
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+select set_config('test.schedule.nozone',public.list_primary_recurring_schedule(current_setting('test.a')::uuid)::text,false);
+select public.assert_true(current_setting('test.schedule.nozone')::jsonb->>'timezone' is null and current_setting('test.schedule.nozone')::jsonb->>'suggested_timezone' is null,'unknown timezone stays unknown');
+reset role;
+update public.congregations set midweek_start=time '18:45' where id=current_setting('test.a')::uuid;
+set role authenticated;
+do $$ begin perform public.save_primary_recurring_schedule(current_setting('test.a')::uuid,current_setting('test.schedule.nozone')::jsonb->>'revision',4,time '18:30',6,time '14:30',120,'Asia/Manila'); raise exception 'stale legacy change'; exception when serialization_failure then null; end $$;
+select set_config('test.schedule.nozone',public.list_primary_recurring_schedule(current_setting('test.a')::uuid)::text,false);
+select public.assert_true(public.save_primary_recurring_schedule(current_setting('test.a')::uuid,current_setting('test.schedule.nozone')::jsonb->>'revision',4,time '18:30',6,time '14:30',120,'Asia/Manila')->>'timezone'='Asia/Manila','explicit first zone saved along with schedule');
+do $$ begin perform cong_private.primary_recurring_schedule_snapshot(current_setting('test.a')::uuid); raise exception 'private projection exposed'; exception when insufficient_privilege then null; end $$;
 reset role;
 rollback;
