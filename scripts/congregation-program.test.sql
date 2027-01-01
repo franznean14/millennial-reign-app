@@ -99,6 +99,7 @@ values ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 
 \ir ../supabase/migrations/20270101141000_primary_weekly_duties.sql
 \ir ../supabase/migrations/20270101141100_primary_meeting_program.sql
+\ir ../supabase/migrations/20270101161700_owner_meeting_pilot.sql
 insert into auth.users(id,email,email_confirmed_at,is_anonymous)
 select lpad(i::text,32,'0')::uuid,'p'||i||'@example.test',now(),false from generate_series(12,15) i;
 insert into public.profiles(id,congregation_id,first_name,last_name,privileges)
@@ -335,3 +336,96 @@ do $$ begin perform public.list_my_primary_program_assignments(current_setting('
 reset role;
 select public.assert_true((select count(*)>0 from cong_private.program_events where congregation_id=current_setting('test.a')::uuid),'disabling preserves program history');
 update cong_private.planner_rollout set enabled=true,changed_at=now() where congregation_id=current_setting('test.a')::uuid;
+
+-- Owner test capability is separate from real appointments. Default-off
+-- and only the live creation_owner + admin + scoped Elder + MFA may use it.
+begin;
+insert into public.admin_users values('00000000-0000-0000-0000-000000000001');
+insert into cong_private.creation_owner(user_id) values('00000000-0000-0000-0000-000000000001');
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
+do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'default owner pilot access'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform 1 from cong_private.planner_owner_pilot; raise exception 'direct pilot read'; exception when insufficient_privilege then null; end $$;
+do $$ begin insert into cong_private.planner_owner_pilot values(current_setting('test.a')::uuid,auth.uid(),true,1,now()+interval '1 day',now()); raise exception 'self-granted pilot'; exception when insufficient_privilege then null; end $$;
+reset role;
+insert into cong_private.planner_owner_pilot(congregation_id,owner_id,enabled,revision,expires_at)
+values(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000001',true,1,now()+interval '1 day');
+select public.assert_true(not cong_private.program_overseer(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000001'),'pilot is not real overseer');
+set role authenticated;
+select public.assert_true((public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date)->>'can_manage_nonstudent')::boolean,'exact owner sees full planner');
+select public.assert_true(jsonb_array_length(public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.e')::uuid)->'slots')=6,'pilot sees all six weekend slots');
+-- Pair review also records a pilot revision; revocation never leaves a
+-- review that can be reused by an ordinary appointed overseer.
+savepoint pilot_pair;
+reset role;
+select set_config('test.pairrev',(select revision::text from cong_private.duty_occurrences where id=current_setting('test.m')::uuid),false);
+set role authenticated;
+select set_config('test.pairrev',public.apply_primary_program_import(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.pairrev')::integer,current_setting('test.k')::uuid,current_setting('test.i')::uuid)::text,false);
+do $$ declare k text; d integer; a integer; target uuid; rev integer:=current_setting('test.pairrev')::integer;
+begin
+  for k,d in select x->>'slot_key',(x->>'definition_revision')::integer from jsonb_array_elements(public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.m')::uuid)->'slots') x where x->>'slot_key' in ('part:4:student','part:4:assistant') and (x->>'draft_active')::boolean loop
+    target:=case when k='part:4:student' then '00000000-0000-0000-0000-000000000003'::uuid else '00000000-0000-0000-0000-000000000012'::uuid end;
+    rev:=public.set_primary_program_eligibility(current_setting('test.a')::uuid,current_setting('test.m')::uuid,rev,k,d,target,0,true);
+    rev:=public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.m')::uuid,rev,k,target,false,'manual_override');
+  end loop;
+  perform set_config('test.pairrev',rev::text,false);
+end $$;
+reset role;
+select set_config('test.ps',(select assignment_revision::text from cong_private.program_slots where occurrence_id=current_setting('test.m')::uuid and slot_key='part:4:student'),false);
+select set_config('test.pa',(select assignment_revision::text from cong_private.program_slots where occurrence_id=current_setting('test.m')::uuid and slot_key='part:4:assistant'),false);
+set role authenticated;
+select set_config('test.pairrev',public.review_primary_program_pair(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.pairrev')::integer,4,current_setting('test.ps')::integer,current_setting('test.pa')::integer)::text,false);
+reset role;
+select public.assert_true((select authority_revision=-1 from cong_private.program_pair_reviews where occurrence_id=current_setting('test.m')::uuid and part_number=4),'pilot pair review audit revision');
+select public.assert_true(cong_private.program_slot_warning(current_setting('test.a')::uuid,current_setting('test.m')::uuid,'part:4:assistant') is distinct from 'pair_review_required','active pilot pair review valid');
+update cong_private.planner_owner_pilot set enabled=false where congregation_id=current_setting('test.a')::uuid;
+select public.assert_true(cong_private.program_slot_warning(current_setting('test.a')::uuid,current_setting('test.m')::uuid,'part:4:assistant')='pair_review_required','revoked pilot pair review invalidated');
+rollback to savepoint pilot_pair;
+set role authenticated;
+
+do $$ begin perform public.list_primary_program_week(current_setting('test.b')::uuid,current_setting('test.w')::date); raise exception 'pilot cross-scope'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.set_primary_program_authority(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000002','student_helper',2,true); raise exception 'pilot grants official helper role'; exception when insufficient_privilege then null; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000007',false);
+do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'unrelated superadmin pilot'; exception when insufficient_privilege then null; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
+select set_config('test.jwt',jsonb_build_object('aal','aal1','iat',extract(epoch from now())::bigint,'exp',extract(epoch from now()+interval '1 hour')::bigint)::text,false);
+do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'pilot AAL1'; exception when insufficient_privilege then null; end $$;
+select set_config('test.jwt',jsonb_build_object('aal','aal2','iat',extract(epoch from now()-interval '16 minutes')::bigint,'exp',extract(epoch from now()+interval '1 hour')::bigint)::text,false);
+do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'pilot stale MFA JWT'; exception when insufficient_privilege then null; end $$;
+select set_config('test.jwt',jsonb_build_object('aal','aal2','iat',extract(epoch from now())::bigint,'exp',extract(epoch from now()+interval '1 hour')::bigint)::text,false);
+reset role;
+delete from auth.sessions where id='00000000-0000-0000-0000-000000000001';
+set role authenticated;
+do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'pilot revoked session'; exception when insufficient_privilege then null; end $$;
+reset role;
+insert into auth.sessions values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000001');
+select set_config('test.pilotrev',(select revision::text from cong_private.duty_occurrences where id=current_setting('test.e')::uuid),false);
+set role authenticated;
+select set_config('test.pilotrev',public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.pilotrev')::integer,'role:opening_prayer','00000000-0000-0000-0000-000000000001',false,'manual_override')::text,false);
+select set_config('test.pilotrev',public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.pilotrev')::integer,'review')::text,false);
+reset role;
+select public.assert_true((select review_authority_revision=-1 from cong_private.program_plans where occurrence_id=current_setting('test.e')::uuid),'pilot review stores distinct negative revision');
+update cong_private.planner_owner_pilot set enabled=false where congregation_id=current_setting('test.a')::uuid;
+set role authenticated;
+do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'revoked pilot read'; exception when insufficient_privilege then null; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+do $$ begin perform public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.pilotrev')::integer,'published'); raise exception 'revoked pilot review published'; exception when invalid_parameter_value then null; end $$;
+reset role;
+update cong_private.planner_owner_pilot set enabled=true,revision=2,expires_at=now()-interval '1 second' where congregation_id=current_setting('test.a')::uuid;
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
+do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'expired pilot read'; exception when insufficient_privilege then null; end $$;
+reset role;
+update cong_private.planner_owner_pilot set expires_at=now()+interval '1 day' where congregation_id=current_setting('test.a')::uuid;
+set role authenticated;
+do $$ begin perform public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.pilotrev')::integer,'published'); raise exception 'old pilot revision reused'; exception when invalid_parameter_value then null; end $$;
+select set_config('test.pilotrev',public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.pilotrev')::integer,'review')::text,false);
+select set_config('test.pilotrev',public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.pilotrev')::integer,'published')::text,false);
+reset role;
+select public.assert_true(exists(select 1 from cong_private.program_events where occurrence_id=current_setting('test.e')::uuid and revision=current_setting('test.pilotrev')::integer and action='publish' and actor_id='00000000-0000-0000-0000-000000000001'),'pilot publish audited as actual owner');
+select public.assert_true(not exists(select 1 from cong_private.program_authorities where member_id='00000000-0000-0000-0000-000000000001'),'no real appointment minted');
+delete from public.admin_users where user_id='00000000-0000-0000-0000-000000000001';
+set role authenticated;
+do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'removed admin pilot'; exception when insufficient_privilege then null; end $$;
+reset role;
+rollback;
