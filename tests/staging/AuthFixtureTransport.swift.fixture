@@ -1,0 +1,16 @@
+import Foundation
+// Isolated fixture only: real local PostgREST HTTP via synthetic Auth bridge.
+// No request is ever sent externally or to production Supabase.
+struct AuthFixtureTransport:PilotTransport{
+    func send(_ request:URLRequest)async throws->PilotResponse{
+        guard let source=request.url,source.host=="auth-fixture.supabase.co",var c=URLComponents(url:source,resolvingAgainstBaseURL:false) else{throw PilotError.requestFailed}
+        c.scheme="http";c.host="127.0.0.1";c.port=59374
+        guard let url=c.url else{throw PilotError.invalidResponse}
+        var copy=request;copy.url=url
+        let session=URLSession(configuration:.ephemeral)
+        defer{session.invalidateAndCancel()}
+        let (data,response)=try await session.data(for:copy)
+        guard let http=response as? HTTPURLResponse else{throw PilotError.invalidResponse}
+        return PilotResponse(status:http.statusCode,body:data,contentRange:http.value(forHTTPHeaderField:"Content-Range"))
+    }
+}

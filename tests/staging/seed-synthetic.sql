@@ -1,0 +1,13 @@
+BEGIN;
+SELECT set_config('app.allow_profile_congregation_update','1',true);
+INSERT INTO public.congregations(id,name,business_witnessing_enabled,midweek_day,weekend_day) VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','Synthetic staging congregation',true,3,0);
+INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES('11111111-1111-4111-8111-111111111111','one@example.invalid','{"first_name":"Synthetic","last_name":"Publisher One"}'),('22222222-2222-4222-8222-222222222222','two@example.invalid','{"first_name":"Synthetic","last_name":"Publisher Two"}');
+UPDATE public.profiles SET congregation_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' WHERE id IN('11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222');
+INSERT INTO auth.sessions VALUES('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','11111111-1111-4111-8111-111111111111'),('cccccccc-cccc-4ccc-8ccc-cccccccccccc','22222222-2222-4222-8222-222222222222');
+INSERT INTO public.daily_records(user_id,date,hours,bible_studies,note) VALUES('11111111-1111-4111-8111-111111111111',CURRENT_DATE,17.25,'{}','Synthetic original');
+INSERT INTO public.business_participants(congregation_id,user_id,active) VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','11111111-1111-4111-8111-111111111111',true);
+INSERT INTO public.householders(id,publisher_id,congregation_id,name,statuses) VALUES('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','Synthetic contact',ARRAY['interested']::public.householder_status_t[]);
+LOCK TABLE public.daily_records IN SHARE ROW EXCLUSIVE MODE;
+INSERT INTO cong_field_private.enabled_owners VALUES('11111111-1111-4111-8111-111111111111');
+UPDATE cong_field_private.config SET writes_enabled=true;
+COMMIT;

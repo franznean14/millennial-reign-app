@@ -1,0 +1,93 @@
+    func testFieldServiceRealPostgrestNativeSave()throws{
+        continueAfterFailure=false
+        let app=XCUIApplication();app.launch()
+        if app.buttons["auth-email-route"].waitForExistence(timeout:5){
+            app.buttons["auth-email-route"].tap()
+            let email=app.textFields["personal-backend-email"],password=app.secureTextFields["personal-backend-password"]
+            XCTAssertTrue(email.waitForExistence(timeout:10));Thread.sleep(forTimeInterval:1.0);email.tap()
+            if !app.keyboards.firstMatch.exists{Thread.sleep(forTimeInterval:0.5);email.tap()}
+            email.typeText("one@example.invalid")
+            XCTAssertTrue(password.waitForExistence(timeout:10));password.tap();Thread.sleep(forTimeInterval:0.3);password.typeText("synthetic-password")
+            let sign=app.buttons["personal-backend-sign-in"];if !sign.isHittable{app.swipeUp()};sign.tap()
+        }
+        XCTAssertTrue(app.buttons["Monthly records"].waitForExistence(timeout:25))
+        app.buttons["root-fab"].tap()
+        let plus=app.buttons["Increase hours"];XCTAssertTrue(plus.waitForExistence(timeout:15))
+        let end=Date().addingTimeInterval(15);while !plus.isEnabled && Date()<end{Thread.sleep(forTimeInterval:0.2)}
+        XCTAssertTrue(plus.isEnabled)
+        let note=app.textViews["fs-note"]
+        XCTAssertTrue(note.waitForExistence(timeout:5))
+        XCTAssertEqual(note.value as? String,"Browser UI before native")
+        plus.tap()
+        let save=app.buttons["fs-live-save"]
+        for _ in 0..<4{if save.isHittable{break};app.swipeUp()}
+        XCTAssertTrue(save.isHittable);save.tap()
+        let status=app.staticTexts["fs-live-status"]
+        expectation(for:NSPredicate(format:"label CONTAINS %@", "Saved to CONG"),evaluatedWith:status);waitForExpectations(timeout:20)
+        capture("Native actual PostgREST save")
+    }
+    func testFieldServiceRealPostgrestBrowserReadback()throws{
+        continueAfterFailure=false
+        let app=XCUIApplication();app.launch()
+        XCTAssertTrue(app.buttons["Monthly records"].waitForExistence(timeout:25))
+        app.buttons["root-fab"].tap()
+        let plus=app.buttons["Increase hours"];XCTAssertTrue(plus.waitForExistence(timeout:15))
+        let end=Date().addingTimeInterval(15);while !plus.isEnabled && Date()<end{Thread.sleep(forTimeInterval:0.2)}
+        let note=app.textViews["fs-note"]
+        XCTAssertTrue(note.waitForExistence(timeout:5))
+        XCTAssertEqual(note.value as? String,"Browser after native")
+        capture("Native real PostgREST browser readback")
+    }
+    func testFieldServiceNativeStaleAfterBrowserSave()throws{
+        continueAfterFailure=false
+        let app=XCUIApplication();app.launch()
+        XCTAssertTrue(app.buttons["Monthly records"].waitForExistence(timeout:25));app.buttons["root-fab"].tap()
+        let plus=app.buttons["Increase hours"];XCTAssertTrue(plus.waitForExistence(timeout:15))
+        let end=Date().addingTimeInterval(15);while !plus.isEnabled&&Date()<end{Thread.sleep(forTimeInterval:0.2)}
+        XCTAssertTrue(plus.isEnabled);plus.tap()
+        let ready=expectation(description:"notify browser")
+        URLSession.shared.dataTask(with:URL(string:"http://127.0.0.1:59374/ping?native_stale_ready=reverse-20261231")!){_,_,_ in ready.fulfill()}.resume()
+        wait(for:[ready],timeout:5)
+        // Browser has its own observed revision and saves while this real
+        // native form retains its original revision.
+        Thread.sleep(forTimeInterval:10)
+        let save=app.buttons["fs-live-save"]
+        for _ in 0..<4{if save.isHittable{break};app.swipeUp()}
+        XCTAssertTrue(save.isHittable);save.tap()
+        let discard=app.buttons["Discard draft and use latest"]
+        XCTAssertTrue(discard.waitForExistence(timeout:15))
+        for _ in 0..<4{if discard.isHittable{break};app.swipeUp()}
+        XCTAssertTrue(discard.isHittable);discard.tap()
+        let note=app.textViews["fs-note"]
+        XCTAssertTrue(note.waitForExistence(timeout:5));XCTAssertEqual(note.value as? String,"Browser writes first")
+        // Explicit new reviewed native edit, retaining intervening browser note.
+        for _ in 0..<4{if plus.isHittable{break};app.swipeDown()}
+        XCTAssertTrue(plus.isHittable);plus.tap()
+        for _ in 0..<4{if save.isHittable{break};app.swipeUp()}
+        XCTAssertTrue(save.isHittable);save.tap()
+        let status=app.staticTexts["fs-live-status"]
+        expectation(for:NSPredicate(format:"label CONTAINS %@", "Saved to CONG"),evaluatedWith:status);waitForExpectations(timeout:20)
+        capture("Native stale conflict and reviewed retry")
+    }
+    func testFieldServiceNativeLinkedVisitActualPostgrest()throws{
+        continueAfterFailure=false
+        let app=XCUIApplication();app.launch()
+        XCTAssertTrue(app.buttons["Monthly records"].waitForExistence(timeout:25));app.buttons["root-fab"].tap()
+        let input=app.textFields["fs-study-input"];XCTAssertTrue(input.waitForExistence(timeout:15))
+        let end=Date().addingTimeInterval(15);while !input.isEnabled&&Date()<end{Thread.sleep(forTimeInterval:0.2)}
+        XCTAssertTrue(input.isEnabled)
+        for _ in 0..<3{if input.isHittable{break};app.swipeUp()}
+        XCTAssertTrue(input.isHittable);input.tap();Thread.sleep(forTimeInterval:0.5)
+        input.typeText("Native synthetic linked study");input.typeText("\n")
+        let status=app.staticTexts["fs-live-status"]
+        expectation(for:NSPredicate(format:"label CONTAINS %@", "Saved to CONG"),evaluatedWith:status);waitForExpectations(timeout:20)
+        let named=app.staticTexts["Native synthetic linked study"]
+        XCTAssertTrue(named.waitForExistence(timeout:15))
+        let removals=app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "Remove visit:"))
+        XCTAssertTrue(removals.count>=2)
+        removals.element(boundBy:removals.count-1).tap()
+        // Await refreshed linked list, not an old saved status.
+        let deadline=Date().addingTimeInterval(20);while named.exists&&Date()<deadline{Thread.sleep(forTimeInterval:0.25)}
+        XCTAssertFalse(named.exists)
+        capture("Native real PostgREST linked study added then removed")
+    }

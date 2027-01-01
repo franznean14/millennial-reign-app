@@ -24,7 +24,7 @@ function loadModule(file, deps, globals = {}) {
 
 function syncFixture({
   online = true, queue = [], initialCache = new Map(), serverWrite = async () => ({}),
-  flush = async () => [...queue], beforeHydrationResponse = () => {}, paused = false, actor = () => "example-user",
+  flush = async () => [...queue], beforeHydrationResponse = () => {}, paused = false, protectedOwner = false, actor = () => "example-user",
 } = {}) {
   for(const item of queue){if(item.receiptVersion===undefined)item.receiptVersion=1;else if(item.receiptVersion===0)delete item.receiptVersion;}
   const window = new EventTarget();
@@ -79,6 +79,7 @@ function syncFixture({
     "@/lib/supabase/client": { createSupabaseBrowserClient: () => supabase,createOutboxWriteClient:token=>{assert.equal(token,"verified-test-token-"+actor());return supabase;} },
     "./write-receipts":loadModule("src/lib/offline/write-receipts.ts",{}),
     "@/lib/db/dailyRecords": { normalizeDailyHours: (value) => value },
+    "@/lib/db/field-service-contract": {fieldServicePilotEnabled:async()=>protectedOwner},
   }, {
     window, document, navigator, location: { origin: "http://localhost" },
     localStorage:{getItem:()=>paused?"1":null},
@@ -301,4 +302,13 @@ test("a batch uses one readwrite transaction and a failed batch does not poison 
   pendingWrites = 0;
   assert.equal(await cacheSetManyIfOutboxEmpty([["snapshot", 6]]), true);
   assert.deepEqual(committed, [["first", 1], ["second", 2], ["following write", 4], ["snapshot", 6]]);
+});
+
+test("protected or unknown write capability retains old and versioned drafts without replay",async()=>{
+ for(const protectedOwner of [true,null]){
+  const queue=[{id:1,type:"upsert_daily",owner:"example-user",payload:{user_id:"example-user",date:"2026-09-01",hours:2}},{id:2,type:"field_service_versioned",owner:"example-user",payload:{owner:"example-user",workspace:"test",day:"2026-09-02"}}];
+  let calls=0;
+  const f=syncFixture({queue,protectedOwner,serverWrite:async()=>{calls++;return {error:null}}});
+  await f.advance();assert.equal(calls,0);assert.equal(queue.length,2);f.cleanup();
+ }
 });

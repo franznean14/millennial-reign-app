@@ -1,4 +1,5 @@
 "use client";
+import {VERSIONED_FIELD_SERVICE,knownFieldServicePilot} from "./field-service-contract";
 
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { cacheDelete, cacheGet, cacheSet } from "@/lib/offline/store";
@@ -963,6 +964,12 @@ export async function deleteVisit(visitId: string, _establishmentId?: string | n
   try {
     await supabase.auth.getSession().catch(() => {});
     
+    if(VERSIONED_FIELD_SERVICE){
+      // Database trigger applies exact linked-visit cleanup in the same
+      // authorized call deletion transaction; no stale whole-array update.
+      const {data,error}=await supabase.from("calls").delete().eq("id",visitId).select("id").single();
+      return !error&&data?.id===visitId;
+    }
     // First, get the visit to find the publisher_id (user who created it)
     // This is needed to find which user's daily records might contain this visit
     let publisherId: string | null = null;
@@ -977,6 +984,12 @@ export async function deleteVisit(visitId: string, _establishmentId?: string | n
       console.error('Error fetching visit for publisher_id:', e);
     }
     
+    const currentAuth=await supabase.auth.getUser();
+    if(!currentAuth.error&&publisherId&&currentAuth.data.user?.id===publisherId&&await knownFieldServicePilot(publisherId)===true){
+      // Exact server-trigger cleanup; do not attempt stale legacy array writes.
+      const {data,error}=await supabase.from("calls").delete().eq("id",visitId).select("id").single();
+      return !error&&data?.id===visitId;
+    }
     // Remove the visit ID from all daily records that reference it
     const visitIdString = `visit:${visitId}`;
     try {

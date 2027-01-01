@@ -1,4 +1,5 @@
 "use client";
+import { VERSIONED_FIELD_SERVICE, knownFieldServicePilot, fieldServicePilotEnabled } from "./field-service-contract";
 
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import type { DailyRecord } from "./types";
@@ -66,6 +67,7 @@ export async function getDailyRecord(userId: string, date: string): Promise<Dail
 }
 
 export async function upsertDailyRecord(input: Omit<DailyRecord, "id"> & { id?: string }) {
+  if(VERSIONED_FIELD_SERVICE || await knownFieldServicePilot(input.user_id)===true || (navigator.onLine && await fieldServicePilotEnabled(input.user_id)!==false))throw new Error("Use the verified versioned Field Service editor.");
   const payload = { ...input, hours: normalizeDailyHours(input.hours) };
   const supabase = createSupabaseBrowserClient();
   await supabase.auth.getSession();
@@ -164,6 +166,7 @@ export function isDailyEmpty(rec: { hours?: number | null; bible_studies?: strin
 }
 
 export async function deleteDailyRecord(userId: string, date: string) {
+  if(VERSIONED_FIELD_SERVICE || await knownFieldServicePilot(userId)===true || (navigator.onLine && await fieldServicePilotEnabled(userId)!==false))throw new Error("Use the verified versioned Field Service editor.");
   const supabase = createSupabaseBrowserClient();
   try {
     await supabase.auth.getSession();

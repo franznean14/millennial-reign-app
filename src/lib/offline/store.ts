@@ -7,7 +7,7 @@
 
 export type OutboxItem = {
   id?: number;
-  type: "upsert_profile" | "upsert_daily" | "delete_daily" | "add_bible_study_with_visit" | "delete_bible_study_with_visit";
+  type: "upsert_profile" | "upsert_daily" | "delete_daily" | "add_bible_study_with_visit" | "delete_bible_study_with_visit" | "field_service_versioned";
   payload: any;
   /** New entries bind actor outside the RPC payload; historical entries remain unbound. */
   owner?: string;
@@ -137,6 +137,22 @@ function writeCacheEntries(entries: CacheEntries, requireEmptyOutbox: boolean): 
   });
 }
 
+/** Compare and remove one exact cached draft atomically across browser tabs. */
+export async function cacheDeleteIfEquals(key:string,expected:unknown):Promise<boolean>{
+  return enqueueWrite(async()=>{
+    const db=await ensureDb();
+    return new Promise<boolean>((resolve,reject)=>{
+      const tx=db.transaction(CACHE_STORE,"readwrite"),store=tx.objectStore(CACHE_STORE);
+      let removed=false;
+      tx.onerror=()=>reject(tx.error??new Error("Draft compare transaction failed"));
+      tx.onabort=()=>reject(tx.error??new Error("Draft compare transaction aborted"));
+      tx.oncomplete=()=>resolve(removed);
+      const read=store.get(key);
+      read.onsuccess=()=>{if(JSON.stringify(read.result)===JSON.stringify(expected)){store.delete(key);removed=true;}};
+      read.onerror=()=>reject(read.error??new Error("Draft read failed"));
+    });
+  });
+}
 export async function cacheDelete(key: string): Promise<void> {
   return enqueueWrite(
     () =>

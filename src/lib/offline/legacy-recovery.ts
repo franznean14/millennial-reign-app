@@ -88,10 +88,10 @@ export function requireFreshLegacyDay(owner:string,day:string){
   localStorage.setItem(refreshKey(owner,day),"1");
   window.dispatchEvent(new CustomEvent("field-service-outbox-changed"));
 }
-export async function legacyDayStatus(owner:string,day:string):Promise<"historical"|"refresh"|"ready">{
+export async function legacyDayStatus(owner:string,day:string,protectedOwner=false):Promise<"historical"|"refresh"|"ready">{
   const queue=await outboxReadAll();
   const historical=queue.some(r=>{
-    if(r.receiptVersion===1)return false;
+    if(!protectedOwner&&r.receiptVersion===1)return false;
     if(r.type==="upsert_daily"||r.type==="delete_daily")return r.payload?.user_id===owner&&r.payload?.date===day;
     if(r.type==="add_bible_study_with_visit"||r.type==="delete_bible_study_with_visit")return (!r.owner||r.owner===owner)&&r.payload?.p_visit_date===day;
     return false;
@@ -99,6 +99,7 @@ export async function legacyDayStatus(owner:string,day:string):Promise<"historic
   const raw=localStorage.getItem(`fieldservice:pending:${owner}:${day}`);
   let marker=false;
   if(raw){try{const parsed=JSON.parse(raw);marker=!!(parsed.adds?.length||parsed.deletes?.length);}catch{marker=true;}}
+  if(protectedOwner){const rawV1=localStorage.getItem(`fieldservice:pending-v1:${owner}:${day}`);if(rawV1){try{const parsed=JSON.parse(rawV1);marker ||= !!(parsed.adds?.length||parsed.deletes?.length);}catch{marker=true;}}}
   if(historical||marker)return "historical";
   return localStorage.getItem(refreshKey(owner,day))==="1"?"refresh":"ready";
 }

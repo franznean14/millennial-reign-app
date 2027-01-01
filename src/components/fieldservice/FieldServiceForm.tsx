@@ -1,4 +1,8 @@
 "use client";
+import {useFieldServicePilot} from "@/lib/hooks/use-field-service-pilot";
+import type {DayState} from "@/lib/db/field-service-contract";
+import {useVersionedFieldService} from "@/lib/hooks/use-versioned-field-service";
+import {VersionedFieldServiceControls} from "./VersionedFieldServiceControls";
 import {LegacyFieldServiceRecovery} from "./LegacyFieldServiceRecovery";
 import {LegacyDayHoldNotice} from "./LegacyDayHoldNotice";
 import {useLegacyDayHold} from "@/lib/hooks/use-legacy-day-hold";
@@ -43,6 +47,9 @@ interface FieldServiceFormProps {
 
 export default function FieldServiceForm({ userId, onClose, isOpen = true }: FieldServiceFormProps) {
   const isMobile = useMobile();
+  const pilotGate=useFieldServicePilot(userId,isOpen);
+  const pilotBlockedRef=useRef(true);
+  const legacyWriteBlockedRef=useRef(true);
   const [view, setView] = useState<Date>(() => {
     if (typeof window === "undefined") return new Date();
     const stored = localStorage.getItem(`fieldservice:selectedDate:${userId}`);
@@ -58,8 +65,10 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
     const stored = localStorage.getItem(`fieldservice:selectedDate:${userId}`);
     return stored || toLocalStr(new Date());
   });
-  const legacyHold=useLegacyDayHold(userId,date,isOpen);
-  const legacyHoldRef=useRef(true);legacyHoldRef.current=legacyHold.blocked;
+  const legacyHold=useLegacyDayHold(userId,date,isOpen,pilotGate.pilot);
+  pilotBlockedRef.current=pilotGate.blocked||legacyHold.blocked;
+  legacyWriteBlockedRef.current=pilotBlockedRef.current||pilotGate.pilot;
+  const versioned=useVersionedFieldService(userId,date,pilotGate.pilot&&!pilotGate.blocked);
   const [hours, setHours] = useState<string>("");
   const [studies, setStudies] = useState<string[]>([]);
   const [note, setNote] = useState<string>("");
@@ -214,8 +223,19 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
     return next;
   };
 
+  const applyVersioned=(state:DayState)=>{
+    setHours(state.record?.hours_exact??"0");setStudies(state.record?.bible_studies??[]);setNote(state.record?.note??"");setBibleStudiesInputValue("");setDirty(false);
+    void loadMonthMarks();
+  };
   const load = async (d: string) => {
     try {
+      if(pilotGate.blocked)return;
+      if(pilotGate.pilot){
+        const data=await versioned.load(d);if(!data)return;
+        if(data.local){setHours(data.local.hours);setStudies(data.local.studies);setNote(data.local.note);setDirty(true);}
+        else applyVersioned(data.scope.state);
+        return;
+      }
       loadPendingForDate(d);
       const rec = await getDailyRecord(userId, d);
       // Don't overwrite form state if user switched day or has unsaved changes (avoids stutter after add/delete)
@@ -232,10 +252,10 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
     } catch {}
   };
   const scheduleSave = useCallback(() => {
-    if(legacyHoldRef.current)return;
+    if(legacyWriteBlockedRef.current)return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(async () => {
-      if(legacyHoldRef.current)return;
+      if(legacyWriteBlockedRef.current)return;
       // Use the latest values from refs to ensure we always have the current state
       let currentStudies = studiesRef.current;
       const currentHours = hoursRef.current;
@@ -286,7 +306,7 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
         toast.error(e.message ?? "Failed to save");
       }
     }, 1000);
-  }, [userId, date]);
+  }, [userId, date,pilotGate.pilot]);
 
   // Helper to check if a study entry is a visit ID
   const isVisitId = (study: string): boolean => {
@@ -481,10 +501,24 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
     isContactIdParam: boolean = false,
     contactNameParam?: string
   ) => {
-    if(legacyHoldRef.current)return;
+    if(pilotBlockedRef.current)return;
     const trimmed = nameOrId.trim();
     if (!trimmed) return;
-    
+    if(pilotGate.pilot){
+      if(versioned.blocked||dirtyRef.current){toast.error("Save or discard this day’s changes before adding a linked study.");return;}
+      let id:string,establishment:string|null=null,contactName:string|null=null;
+      if(isContactIdParam){
+        const {listContacts}=await import("@/lib/db/business");
+        const selected=(await listContacts()).find(c=>c.id===trimmed);
+        if(!selected){toast.error("Contact not available.");return;}
+        id=selected.id;establishment=selected.establishment_id??null;
+      }else{id=crypto.randomUUID();contactName=trimmed;}
+      const visit=crypto.randomUUID();
+      const result=await versioned.linked(visit,id,establishment,false,contactName);
+      if(result){applyVersioned(result);const contacts=await getPersonalContacts(userId);setPersonalContacts(contacts);}
+      return;
+    }
+
     let contactId: string | null = null;
     let contactName: string = contactNameParam?.trim() || trimmed;
 
@@ -782,7 +816,17 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
   };
 
   const removeStudy = async (studyEntry: string) => {
-    if(legacyHoldRef.current)return;
+    if(pilotBlockedRef.current)return;
+    if(pilotGate.pilot){
+      if(versioned.blocked)return;
+      const visit=getVisitId(studyEntry);
+      if(visit){
+        if(dirtyRef.current){toast.error("Save or discard this day’s changes before removing a linked visit.");return;}
+        const result=await versioned.linked(visit,null,null,true);
+        if(result)applyVersioned(result);
+      }else{setStudies(s=>s.filter(entry=>entry!==studyEntry));setDirty(true);}
+      return;
+    }
     // If it's a temporary placeholder, just remove it (no visit created yet)
     if (isTemporaryPlaceholder(studyEntry)) {
       setStudies((s) => s.filter((n) => n !== studyEntry));
@@ -963,17 +1007,18 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
   // deleted study reappears as loading chip).
   useEffect(() => {
     load(date);
-  }, [date]);
+  }, [date,pilotGate.pilot,pilotGate.blocked]);
 
   useEffect(() => {
-    if (dirty && !legacyHold.blocked) {
+    if(dirty&&pilotGate.pilot){versioned.recordDraft(hours,studies,note);return;}
+    if (dirty && !pilotGate.blocked && !legacyHold.blocked) {
       scheduleSave();
       if (notifyRef.current) clearTimeout(notifyRef.current);
       notifyRef.current = setTimeout(() => {
         toast.success("Saving...");
       }, 500);
     }
-  }, [dirty, scheduleSave, studies, hours, note,legacyHold.blocked]);
+  }, [dirty, scheduleSave, studies, hours, note,pilotGate.blocked,legacyHold.blocked,pilotGate.pilot]);
 
   return (
     <>
@@ -981,11 +1026,12 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
       <div className="px-4 pb-0 pt-2 text-center">
         <h2 className="text-lg font-semibold text-[#1a1820] dark:text-[#fffaff]">Field Service</h2>
         <p className={cn("text-sm", studyBibleDarkClasses.fieldServiceSubtitle)}>
-          Record your daily activity.
+          {pilotGate.blocked?"Checking save availability…":"Record your daily activity."}
         </p>
       </div>
       <LegacyFieldServiceRecovery key={userId} owner={userId}/>
-      <LegacyDayHoldNotice hold={legacyHold} onRefresh={r=>{setHours(r?String(r.hours):"");setStudies(r?.bible_studies??[]);setNote(r?.note??"");setDirty(false);void loadMonthMarks();}}/>
+      <LegacyDayHoldNotice hold={legacyHold} onRefresh={r=>{if(pilotGate.pilot){void load(date);return;}setHours(r?String(r.hours):"");setStudies(r?.bible_studies??[]);setNote(r?.note??"");setDirty(false);void loadMonthMarks();}}/>
+      {pilotGate.pilot&&(pilotGate.owned>0||pilotGate.unbound>0)&&<p className="px-4 text-sm" role="status">Previous unversioned offline drafts are retained for review; none were replayed.</p>}
       <div className="grid md:grid-cols-2">
         <div
           className={cn(
@@ -1100,6 +1146,7 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
                     size="sm"
                     className={buttonClassName}
                     onClick={() => {
+                      if(pilotGate.pilot&&dirtyRef.current){toast.error("Save or discard your draft before changing dates.");return;}
                       setDate(ds);
                       setView(d);
                       load(ds);
@@ -1152,7 +1199,7 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
           </div>
         )}
       </div>
-        <fieldset disabled={legacyHold.blocked} className={cn("p-4 pt-6 pb-0 min-w-0", studyBibleDarkClasses.fieldServiceFormPane)}>
+        <fieldset disabled={pilotGate.blocked||legacyHold.blocked||(pilotGate.pilot&&versioned.blocked)} className={cn("p-4 pt-6 pb-0 min-w-0", studyBibleDarkClasses.fieldServiceFormPane)}>
         <div className="mt-2 grid gap-3">
           <div className="grid gap-2 place-items-center text-sm">
             <NumberFlowInput
@@ -1345,6 +1392,7 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
           </div>
         </div>
         </fieldset>
+        {pilotGate.pilot&&<div className="md:col-start-2 px-4"><VersionedFieldServiceControls controller={versioned} dirty={dirty} readOnly={pilotGate.blocked||legacyHold.blocked} onApply={applyVersioned} onSave={async()=>{const result=await versioned.save(hours||"0",studies,note);if(result)applyVersioned(result);}}/></div>}
       </div>
     </div>
 
