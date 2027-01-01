@@ -257,6 +257,7 @@ export async function upsertProfile(input: Omit<Profile, "id" | "role"> & { id: 
     }
     await outboxEnqueue({
       type: "upsert_profile",
+      owner:input.id,
       payload: { first_name, last_name, ...norm },
     });
     const optimistic: Profile = {

@@ -1,4 +1,7 @@
 "use client";
+import {LegacyFieldServiceRecovery} from "./LegacyFieldServiceRecovery";
+import {LegacyDayHoldNotice} from "./LegacyDayHoldNotice";
+import {useLegacyDayHold} from "@/lib/hooks/use-legacy-day-hold";
 
 import { Plus, ChevronRight } from "lucide-react";
 import { toast } from "@/components/ui/sonner";
@@ -55,6 +58,8 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
     const stored = localStorage.getItem(`fieldservice:selectedDate:${userId}`);
     return stored || toLocalStr(new Date());
   });
+  const legacyHold=useLegacyDayHold(userId,date,isOpen);
+  const legacyHoldRef=useRef(true);legacyHoldRef.current=legacyHold.blocked;
   const [hours, setHours] = useState<string>("");
   const [studies, setStudies] = useState<string[]>([]);
   const [note, setNote] = useState<string>("");
@@ -77,7 +82,8 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
     visit_date?: string;
   } | null>(null);
   const [establishments, setEstablishments] = useState<any[]>([]);
-  const pendingKey = (d: string) => `fieldservice:pending:${userId}:${d}`;
+  // Never reconcile or overwrite a pre-upgrade marker without explicit recovery review.
+  const pendingKey = (d: string) => `fieldservice:pending-v1:${userId}:${d}`;
 
   const readPending = (d: string) => {
     if (typeof window === "undefined") {
@@ -103,6 +109,7 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
         pendingKey(d),
         JSON.stringify({ adds: Array.from(adds), deletes: Array.from(deletes) })
       );
+      window.dispatchEvent(new CustomEvent("field-service-outbox-changed"));
     } catch {}
   };
 
@@ -225,8 +232,10 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
     } catch {}
   };
   const scheduleSave = useCallback(() => {
+    if(legacyHoldRef.current)return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(async () => {
+      if(legacyHoldRef.current)return;
       // Use the latest values from refs to ensure we always have the current state
       let currentStudies = studiesRef.current;
       const currentHours = hoursRef.current;
@@ -472,6 +481,7 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
     isContactIdParam: boolean = false,
     contactNameParam?: string
   ) => {
+    if(legacyHoldRef.current)return;
     const trimmed = nameOrId.trim();
     if (!trimmed) return;
     
@@ -643,6 +653,7 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
             visitId = crypto.randomUUID();
             await outboxEnqueue({
               type: "add_bible_study_with_visit",
+              owner:userId,
               payload: {
                 p_visit_date: date,
                 p_householder_id: contactId,
@@ -771,6 +782,7 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
   };
 
   const removeStudy = async (studyEntry: string) => {
+    if(legacyHoldRef.current)return;
     // If it's a temporary placeholder, just remove it (no visit created yet)
     if (isTemporaryPlaceholder(studyEntry)) {
       setStudies((s) => s.filter((n) => n !== studyEntry));
@@ -799,6 +811,7 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
         try {
           await outboxEnqueue({
             type: "delete_bible_study_with_visit",
+            owner:userId,
             payload: {
               p_visit_id: visitId,
               p_visit_date: date
@@ -953,14 +966,14 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
   }, [date]);
 
   useEffect(() => {
-    if (dirty) {
+    if (dirty && !legacyHold.blocked) {
       scheduleSave();
       if (notifyRef.current) clearTimeout(notifyRef.current);
       notifyRef.current = setTimeout(() => {
         toast.success("Saving...");
       }, 500);
     }
-  }, [dirty, scheduleSave, studies, hours, note]);
+  }, [dirty, scheduleSave, studies, hours, note,legacyHold.blocked]);
 
   return (
     <>
@@ -971,6 +984,8 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
           Record your daily activity.
         </p>
       </div>
+      <LegacyFieldServiceRecovery key={userId} owner={userId}/>
+      <LegacyDayHoldNotice hold={legacyHold} onRefresh={r=>{setHours(r?String(r.hours):"");setStudies(r?.bible_studies??[]);setNote(r?.note??"");setDirty(false);void loadMonthMarks();}}/>
       <div className="grid md:grid-cols-2">
         <div
           className={cn(
@@ -1137,11 +1152,11 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
           </div>
         )}
       </div>
-        <div className={cn("p-4 pt-6 pb-0", studyBibleDarkClasses.fieldServiceFormPane)}>
+        <fieldset disabled={legacyHold.blocked} className={cn("p-4 pt-6 pb-0 min-w-0", studyBibleDarkClasses.fieldServiceFormPane)}>
         <div className="mt-2 grid gap-3">
           <div className="grid gap-2 place-items-center text-sm">
             <NumberFlowInput
-              value={parseInt(hours) || 0}
+              value={Number(hours) || 0}
               onChange={(newValue) => {
                 setHours(String(newValue));
                 setDirty(true);
@@ -1329,7 +1344,7 @@ export default function FieldServiceForm({ userId, onClose, isOpen = true }: Fie
             />
           </div>
         </div>
-        </div>
+        </fieldset>
       </div>
     </div>
 

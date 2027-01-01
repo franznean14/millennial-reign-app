@@ -1,7 +1,8 @@
 "use client";
 
-import { cacheGet, cacheSet, cacheSetManyIfOutboxEmpty, outboxReadAll, outboxRemove } from "./store";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { cacheSetManyIfOutboxEmpty, outboxReadAll, outboxAcknowledge, type OutboxItem } from "./store";
+import { createSupabaseBrowserClient,createOutboxWriteClient } from "@/lib/supabase/client";
+import {verifiedDailyReceipt,verifiedLinkedReceipt} from "./write-receipts";
 import { normalizeDailyHours } from "@/lib/db/dailyRecords";
 
 export function initOfflineSync() {
@@ -66,153 +67,81 @@ export function initOfflineSync() {
 
   const flushOutbox = async (): Promise<boolean> => {
     try {
-      await supabase.auth.getSession();
       const items = await outboxReadAll();
       if (!items.length) return true;
-
-      // Separate operations
-      const daily = items.filter((i) => i.type === "upsert_daily");
-      const deletes = items.filter((i) => i.type === "delete_daily");
-      const profiles = items.filter((i) => i.type === "upsert_profile");
-      const bibleStudyVisits = items.filter((i) => i.type === "add_bible_study_with_visit");
-      const bibleStudyDeletes = items.filter((i) => i.type === "delete_bible_study_with_visit");
-
-      let anyFlushed = false;
-
-      // Batch daily upserts in chunks to speed up sync
-      const chunkSize = 200;
-      for (let i = 0; i < daily.length; i += chunkSize) {
-        const chunk = daily.slice(i, i + chunkSize);
-        const payloads = chunk.map((c: any) => ({
-          ...c.payload,
-          hours: normalizeDailyHours(c.payload?.hours),
-        }));
-        try {
-          const { data, error } = await supabase
-            .from("daily_records")
-            .upsert(payloads, { onConflict: "user_id,date" })
-            .select();
-          if (error) throw error;
-          const returned = data ?? [];
-          // Only acknowledge the exact records returned by the write.
-          const keys = new Set(returned.map((r) => `${r.user_id}:${r.date}`));
-          for (const rec of returned) {
-            const keyDay = `daily:${rec.user_id}:${rec.date}`;
-            await cacheSet(keyDay, rec);
-            const month = String(rec.date).slice(0, 7);
-            const keyMonth = `daily:${rec.user_id}:month:${month}`;
-            const monthCache = (await cacheGet<any[]>(keyMonth)) || [];
-            const idx = monthCache.findIndex((r) => r.date === rec.date);
-            if (idx >= 0) monthCache[idx] = rec; else monthCache.push(rec);
-            monthCache.sort((a, b) => a.date.localeCompare(b.date));
-            await cacheSet(keyMonth, monthCache);
-          }
-          for (const item of chunk) {
-            if (!keys.has(`${item.payload.user_id}:${item.payload.date}`)) continue;
-            await outboxRemove(item.id!);
-            anyFlushed = true;
-          }
-        } catch {}
-      }
-
-      // Process profile updates (few, do sequentially)
-      for (const item of profiles) {
-        try {
-          const { data: userRes } = await supabase.auth.getUser();
-          const uid = userRes.user?.id;
-          if (!uid) throw new Error("No session");
-          const payload = { id: uid, ...item.payload } as any;
-          const { error } = await supabase.from("profiles").upsert(payload, { onConflict: "id" });
-          if (error) throw error;
-          await outboxRemove(item.id!);
-          anyFlushed = true;
-        } catch {}
-      }
-
-      // Process bible study visit RPC calls (sequential to preserve order)
-      for (const item of bibleStudyVisits) {
-        try {
-          const { data, error } = await supabase.rpc("add_bible_study_with_visit", item.payload);
-          if (error) throw error;
-          const rec = data?.[0]?.daily_record as any;
-          if (rec?.user_id && rec?.date) {
-            const keyDay = `daily:${rec.user_id}:${rec.date}`;
-            await cacheSet(keyDay, rec);
-            const month = String(rec.date).slice(0, 7);
-            const keyMonth = `daily:${rec.user_id}:month:${month}`;
-            const monthCache = (await cacheGet<any[]>(keyMonth)) || [];
-            const idx = monthCache.findIndex((r) => r.date === rec.date);
-            if (idx >= 0) monthCache[idx] = rec; else monthCache.push(rec);
-            monthCache.sort((a, b) => a.date.localeCompare(b.date));
-            await cacheSet(keyMonth, monthCache);
-          }
-          await outboxRemove(item.id!);
-          anyFlushed = true;
-        } catch {}
-      }
-
-      // Process bible study deletes (sequential to preserve order)
-      for (const item of bibleStudyDeletes) {
-        try {
-          const { data, error } = await supabase.rpc("delete_bible_study_with_visit", item.payload);
-          if (error) throw error;
-          const rec = data?.[0]?.daily_record as any;
-          if (rec?.user_id && rec?.date) {
-            const keyDay = `daily:${rec.user_id}:${rec.date}`;
-            await cacheSet(keyDay, rec);
-            const month = String(rec.date).slice(0, 7);
-            const keyMonth = `daily:${rec.user_id}:month:${month}`;
-            const monthCache = (await cacheGet<any[]>(keyMonth)) || [];
-            const idx = monthCache.findIndex((r) => r.date === rec.date);
-            if (idx >= 0) monthCache[idx] = rec; else monthCache.push(rec);
-            monthCache.sort((a, b) => a.date.localeCompare(b.date));
-            await cacheSet(keyMonth, monthCache);
-          }
-          await outboxRemove(item.id!);
-          anyFlushed = true;
-        } catch {}
-      }
-
-      // Batch delete dailies (group by user_id)
-      if (deletes.length) {
-        const byUser = new Map<string, any[]>();
-        for (const d of deletes) {
-          const u = d.payload.user_id;
-          if (!byUser.has(u)) byUser.set(u, []);
-          byUser.get(u)!.push(d);
+      const sessionResult=await supabase.auth.getSession();
+      const session=sessionResult.data?.session;
+      if(sessionResult.error||!session?.access_token||!session.user?.id)return false;
+      const owner=session.user.id;
+      const verified=await supabase.auth.getUser(session.access_token);
+      if(verified.error||verified.data.user?.id!==owner)return false;
+      const writer=createOutboxWriteClient(session.access_token);
+      const stillOwner=async()=>{
+        const next=await supabase.auth.getSession();
+        return !next.error&&next.data.session?.user.id===owner&&next.data.session?.access_token===session.access_token;
+      };
+      const day=(item:OutboxItem):string|undefined=>item.type==="upsert_daily"||item.type==="delete_daily"?item.payload?.date:item.type==="add_bible_study_with_visit"||item.type==="delete_bible_study_with_visit"?item.payload?.p_visit_date:undefined;
+      const belongsToOwner=(item:OutboxItem)=>
+        item.type==="upsert_daily"||item.type==="delete_daily"?item.payload?.user_id===owner&&(item.owner===undefined||item.owner===owner):item.owner===owner;
+      const owned=(item:OutboxItem)=>item.receiptVersion===1&&belongsToOwner(item);
+      const paused=()=>{try{return localStorage.getItem(`field-service-recovery-pause:${owner}`)==="1";}catch{return false;}};
+      let anyFlushed=false,profileBlocked=false;
+      // Preserve original enqueue order for dependent operations. Only batch
+      // consecutive, distinct own dates; a failed/unbound item blocks later
+      // commands on that same day. Never infer an unknown linked actor.
+      const blocked=new Set<string>();
+      for(const item of items){
+        if((item.receiptVersion!==1&&belongsToOwner(item))||(!item.owner&&(item.type==="add_bible_study_with_visit"||item.type==="delete_bible_study_with_visit"))){
+          const d=day(item);if(d)blocked.add(d);
+          if(item.type==="upsert_profile")profileBlocked=true;
         }
-        for (const [userId, list] of byUser.entries()) {
-          try {
-            const dates = list.map((x) => x.payload.date);
-            const { error } = await supabase.from("daily_records").delete().eq("user_id", userId).in("date", dates);
-            if (error) throw error;
-            // Update caches
-            for (const dt of dates) {
-              const keyDay = `daily:${userId}:${dt}`;
-              await cacheSet(keyDay, null);
-              const mk = String(dt).slice(0, 7);
-              const keyMonth = `daily:${userId}:month:${mk}`;
-              const monthCache = (await cacheGet<any[]>(keyMonth)) || [];
-              const next = monthCache.filter((r) => r.date !== dt);
-              await cacheSet(keyMonth, next);
+      }
+      for(let i=0;i<items.length;){
+        const item=items[i++],d=day(item);
+        if(!owned(item)||!(await stillOwner()))continue;
+        if(item.type!=="upsert_profile"&&(paused()||!d||blocked.has(d)))continue;
+        if(item.type==="upsert_profile"&&profileBlocked)continue;
+        let batch=[item],proved=false;
+        try{
+          if(item.type==="upsert_daily"||item.type==="delete_daily"){
+            const dates=new Set([d!]);
+            while(i<items.length&&batch.length<200){
+              const next=items[i],nd=day(next);
+              if(next.type!==item.type||!owned(next)||!nd||dates.has(nd)||blocked.has(nd))break;
+              batch.push(next);dates.add(nd);i++;
             }
-            for (const it of list) await outboxRemove(it.id!);
-            anyFlushed = true;
-          } catch {}
+            const payloads=batch.map(x=>item.type==="upsert_daily"?{...x.payload,hours:normalizeDailyHours(x.payload.hours)}:x.payload);
+            const response=item.type==="upsert_daily"?
+              await writer.from("daily_records").upsert(payloads,{onConflict:"user_id,date"}).select():
+              await writer.from("daily_records").delete().eq("user_id",owner).in("date",[...dates]).select("user_id,date");
+            proved=verifiedDailyReceipt(payloads,response.data,response.error,owner,item.type==="upsert_daily");
+          }else if(item.type==="upsert_profile"){
+            if(item.payload?.id&&item.payload.id!==owner){profileBlocked=true;continue;}
+            const {data,error}=await writer.from("profiles").upsert({...item.payload,id:owner},{onConflict:"id"}).select("id").single();
+            proved=!error&&data?.id===owner;
+          }else{
+            const {data,error}=await writer.rpc(item.type,item.payload);
+            proved=verifiedLinkedReceipt(item.payload,data,error,owner,item.type==="delete_bible_study_with_visit");
+          }
+          // Do not publish/cache a different user's receipt, or remove a
+          // changed queue. Optimistic cache remains intact until the entire
+          // outbox is empty and main's existing guarded hydration runs.
+          if(proved&&await stillOwner()&&await outboxAcknowledge(batch))anyFlushed=true;
+          else{
+            if(item.type==="upsert_profile")profileBlocked=true;
+            for(const row of batch){const date=day(row);if(date)blocked.add(date);}
+          }
+        }catch{
+          if(item.type==="upsert_profile")profileBlocked=true;
+          for(const row of batch){const date=day(row);if(date)blocked.add(date);}
         }
       }
-
-      const outboxEmpty = (await outboxReadAll()).length === 0;
-      if (anyFlushed && outboxEmpty) {
-        try {
-          window.dispatchEvent(new CustomEvent("daily-record-updated"));
-          window.dispatchEvent(new CustomEvent("offline-sync-flushed"));
-        } catch {}
+      const outboxEmpty=(await outboxReadAll()).length===0;
+      if(anyFlushed&&outboxEmpty){
+        try{window.dispatchEvent(new CustomEvent("daily-record-updated"));window.dispatchEvent(new CustomEvent("offline-sync-flushed"));}catch{}
       }
       return outboxEmpty;
-    } catch {
-      return false;
-    }
+    }catch{return false;}
   };
 
   const hydrateCache = async () => {
