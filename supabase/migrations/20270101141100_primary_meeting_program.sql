@@ -188,6 +188,8 @@ begin
       where a.congregation_id=scope and a.active and h.active and h.member_id=auth.uid())
     order by p.id for share of p,u;
   perform 1 from auth.mfa_factors f where f.user_id=auth.uid() and f.status='verified' for share;
+  perform 1 from auth.sessions s where s.id=(auth.jwt()->>'session_id')::uuid and s.user_id=auth.uid() for share;
+  if not found then raise exception 'program_forbidden' using errcode='42501';end if;
   if not coalesce(cong_private.program_can_manage(scope,nonstudent),false)
     then raise exception 'program_forbidden' using errcode='42501';end if;
 end $$;

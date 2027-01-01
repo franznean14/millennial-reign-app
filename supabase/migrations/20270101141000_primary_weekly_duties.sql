@@ -97,7 +97,10 @@ create function cong_private.duty_token_valid(elevated boolean)
 returns boolean language plpgsql stable set search_path='' as $$
 declare issued timestamptz; expires timestamptz; j jsonb := auth.jwt(); checked_at timestamptz:=clock_timestamp();
 begin
-  if not coalesce(cong_private.setup_actor_verified(),false) then return false; end if;
+  if not coalesce(cong_private.setup_actor_verified(),false) or j->>'role' is distinct from 'authenticated'
+      or j->>'session_id' is null
+      or not exists(select 1 from auth.sessions s where s.id=(j->>'session_id')::uuid and s.user_id=auth.uid())
+    then return false; end if;
   if jsonb_typeof(j->'iat') is distinct from 'number' or jsonb_typeof(j->'exp') is distinct from 'number' then return false; end if;
   issued:=to_timestamp((j->>'iat')::double precision); expires:=to_timestamp((j->>'exp')::double precision);
   if issued>checked_at+interval '30 seconds' or expires<=checked_at or expires<=issued then return false; end if;
@@ -144,6 +147,9 @@ begin
   perform 1 from public.profiles p where p.id=auth.uid() for share;
   perform 1 from auth.users u where u.id=auth.uid() for share;
   perform 1 from auth.mfa_factors f where f.user_id=auth.uid() and f.status='verified' for share;
+  -- Prevent a concurrent session revocation between the final permission check and write.
+  perform 1 from auth.sessions s where s.id=(auth.jwt()->>'session_id')::uuid and s.user_id=auth.uid() for share;
+  if not found then raise exception 'duty_forbidden' using errcode='42501';end if;
   perform 1 from public.profiles p join cong_private.duty_coordinators g on g.granted_by=p.id
     where g.congregation_id=scope and g.member_id=auth.uid() and g.active for share of p;
   perform 1 from auth.users u join cong_private.duty_coordinators g on g.granted_by=u.id

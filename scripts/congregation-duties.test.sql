@@ -6,10 +6,11 @@ create function auth.uid() returns uuid language sql stable as $$
   select nullif(current_setting('test.uid',true), '')::uuid
 $$;
 create function auth.jwt() returns jsonb language sql stable as $$
-  select coalesce(nullif(current_setting('test.jwt',true),''),'{}')::jsonb
+  select jsonb_build_object('role','authenticated','session_id',nullif(current_setting('test.uid',true),'')) || coalesce(nullif(current_setting('test.jwt',true),''),'{}')::jsonb
 $$;
 grant usage on schema auth to authenticated, anon;
 create table auth.users (id uuid primary key, email text unique, email_confirmed_at timestamptz, is_anonymous boolean default false);
+create table auth.sessions (id uuid primary key, user_id uuid not null references auth.users);
 create type auth.factor_status as enum ('unverified','verified');
 create table auth.mfa_factors (id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users, status auth.factor_status not null);
 create table public.admin_users (user_id uuid primary key references auth.users);
@@ -101,6 +102,7 @@ insert into auth.users(id,email,email_confirmed_at,is_anonymous) values ('000000
 insert into public.profiles(id,congregation_id,first_name,last_name) values ('00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000010','Synthetic','Replacement');
 insert into auth.mfa_factors(user_id,status) values ('00000000-0000-0000-0000-000000000002','verified'),('00000000-0000-0000-0000-000000000004','verified'),
  ('00000000-0000-0000-0000-000000000005','verified'),('00000000-0000-0000-0000-000000000007','verified');
+insert into auth.sessions select id,id from auth.users;
 select set_config('test.a','00000000-0000-0000-0000-000000000010',false);
 select set_config('test.b','00000000-0000-0000-0000-000000000020',false);
 select set_config('test.t','00000000-0000-0000-0000-000000000100',false);
@@ -133,6 +135,20 @@ select set_config('test.jwt',(current_setting('test.goodjwt')::jsonb||'{"aal":"a
 do $$ begin perform public.configure_primary_duty_timezone(current_setting('test.a')::uuid,'Asia/Manila'); raise exception 'AAL1 managed'; exception when insufficient_privilege then null; end $$;
 select set_config('test.jwt',jsonb_build_object('aal','aal2','iat',extract(epoch from now()-interval '2 minutes')::bigint,'exp',extract(epoch from now()-interval '1 minute')::bigint)::text,false);
 do $$ begin perform public.list_my_primary_duty_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date); raise exception 'expired token read'; exception when insufficient_privilege then null; end $$;
+select set_config('test.jwt',current_setting('test.goodjwt'),false);
+-- Revoked and wrong-subject signed-session claims must fail both read and write.
+reset role;
+delete from auth.sessions where id='00000000-0000-0000-0000-000000000001';
+set role authenticated;
+do $$ begin perform public.list_my_primary_duty_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date); raise exception 'revoked session read'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.configure_primary_duty_timezone(current_setting('test.a')::uuid,'Asia/Manila'); raise exception 'revoked session write'; exception when insufficient_privilege then null; end $$;
+reset role;
+insert into auth.sessions values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000001');
+set role authenticated;
+select set_config('test.jwt',(current_setting('test.goodjwt')::jsonb||'{"session_id":"00000000-0000-0000-0000-000000000002"}'::jsonb)::text,false);
+do $$ begin perform public.list_primary_duty_admin(current_setting('test.a')::uuid); raise exception 'wrong session owner'; exception when insufficient_privilege then null; end $$;
+select set_config('test.jwt',(current_setting('test.goodjwt')::jsonb||'{"session_id":null}'::jsonb)::text,false);
+do $$ begin perform public.list_primary_duty_admin(current_setting('test.a')::uuid); raise exception 'missing session'; exception when insufficient_privilege then null; end $$;
 select set_config('test.jwt',current_setting('test.goodjwt'),false);
 select public.assert_true(public.configure_primary_duty_timezone(current_setting('test.a')::uuid,'Asia/Manila')='Asia/Manila','explicit IANA timezone');
 select public.assert_true(public.save_primary_duty_template(current_setting('test.a')::uuid,current_setting('test.t')::uuid,0,current_setting('test.w')::date,'Mic rover','both',2,true)=1,'custom two-slot recurring template');

@@ -6,10 +6,11 @@ create function auth.uid() returns uuid language sql stable as $$
   select nullif(current_setting('test.uid',true), '')::uuid
 $$;
 create function auth.jwt() returns jsonb language sql stable as $$
-  select coalesce(nullif(current_setting('test.jwt',true),''),'{}')::jsonb
+  select jsonb_build_object('role','authenticated','session_id',nullif(current_setting('test.uid',true),'')) || coalesce(nullif(current_setting('test.jwt',true),''),'{}')::jsonb
 $$;
 grant usage on schema auth to authenticated, anon;
 create table auth.users (id uuid primary key, email text unique, email_confirmed_at timestamptz, is_anonymous boolean default false);
+create table auth.sessions (id uuid primary key, user_id uuid not null references auth.users);
 create type auth.factor_status as enum ('unverified','verified');
 create table auth.mfa_factors (id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users, status auth.factor_status not null);
 create table public.admin_users (user_id uuid primary key references auth.users);
@@ -104,6 +105,7 @@ insert into public.profiles(id,congregation_id,first_name,last_name,privileges)
 select id,'00000000-0000-0000-0000-000000000010','Program','Synthetic',case when id='00000000-0000-0000-0000-000000000013' then array['Elder']::text[] else '{}'::text[] end
 from auth.users where id in ('00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000013','00000000-0000-0000-0000-000000000014','00000000-0000-0000-0000-000000000015');
 insert into auth.mfa_factors(user_id,status) values ('00000000-0000-0000-0000-000000000002','verified'),('00000000-0000-0000-0000-000000000013','verified');
+insert into auth.sessions select id,id from auth.users;
 select set_config('test.a','00000000-0000-0000-0000-000000000010',false);
 select set_config('test.b','00000000-0000-0000-0000-000000000020',false);
 select set_config('test.t','00000000-0000-0000-0000-000000000100',false);
@@ -158,6 +160,14 @@ select set_config('test.e',public.generate_primary_duty_meeting(current_setting(
 do $$ begin perform public.activate_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.m')::uuid,1); raise exception 'elder not appointed program activated'; exception when insufficient_privilege then null; end $$;
 select public.assert_true(public.set_primary_program_authority(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000013','overseer',0,true)=1,'explicit overseer appointment');
 select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+reset role;
+delete from auth.sessions where id='00000000-0000-0000-0000-000000000013';
+set role authenticated;
+do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'revoked program session read'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.set_primary_regular_conductor(current_setting('test.a')::uuid,null,0); raise exception 'revoked program session write'; exception when insufficient_privilege then null; end $$;
+reset role;
+insert into auth.sessions values('00000000-0000-0000-0000-000000000013','00000000-0000-0000-0000-000000000013');
+set role authenticated;
 select public.set_primary_program_authority(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000002','student_helper',0,true);
 select set_config('test.i',public.register_primary_program_import(current_setting('test.a')::uuid,'english-s38-2026-08-v2',current_setting('test.doc')::jsonb)::text,false);
 select public.assert_true(public.register_primary_program_import(current_setting('test.a')::uuid,'english-s38-2026-08-v2',current_setting('test.doc')::jsonb)::text=current_setting('test.i'),'idempotent fingerprint');
