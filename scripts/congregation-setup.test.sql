@@ -10,29 +10,56 @@ create function auth.jwt() returns jsonb language sql stable as $$
 $$;
 grant usage on schema auth to authenticated, anon;
 create table auth.users (id uuid primary key, email text unique, email_confirmed_at timestamptz, is_anonymous boolean default false);
-create table auth.mfa_factors (id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users, status text not null);
+create type auth.factor_status as enum ('unverified','verified');
+create table auth.mfa_factors (id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users, status auth.factor_status not null);
 create table public.admin_users (user_id uuid primary key references auth.users);
 create table public.profiles (
   id uuid primary key references auth.users, congregation_id uuid, group_name text,
   is_congregation_guest boolean not null default false, updated_at timestamptz not null default now(),
-  privileges text[] not null default '{}'
+  privileges text[] not null default '{}', role text not null default 'user',
+  first_name text not null default 'Synthetic', last_name text not null default 'Publisher',
+  check (role in ('user','admin','superadmin'))
 );
 create table public.congregations (
   id uuid primary key default gen_random_uuid(), name text unique not null, address text,
   midweek_day smallint not null, midweek_start time not null, weekend_day smallint not null, weekend_start time not null,
-  business_witnessing_enabled boolean not null default false
+  business_witnessing_enabled boolean not null default false,
+  lat numeric, lng numeric, meeting_duration_minutes integer not null default 105,
+  created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+  check (midweek_day between 1 and 5), check (weekend_day in (0,6))
 );
+-- Live schema metadata verified 2027-01-01: actual admin/elder/own
+-- policies and profile assignment trigger, not a permissive stand-in.
 alter table public.congregations enable row level security;
-create policy own_congregation on public.congregations for select to authenticated
-  using (id = (select congregation_id from public.profiles where profiles.id = auth.uid()));
-grant select on public.profiles to authenticated;
-grant select,insert,update on public.congregations to authenticated;
--- Representative pre-cutover permissions for an existing member: OLD insert
--- was possible, normal own-unit update is independent of setup grants.
-create policy legacy_member_update on public.congregations for update to authenticated
-  using (auth.uid()='00000000-0000-0000-0000-000000000003' and id = (select congregation_id from public.profiles where profiles.id = auth.uid()))
-  with check (auth.uid()='00000000-0000-0000-0000-000000000003' and id = (select congregation_id from public.profiles where profiles.id = auth.uid()));
-create policy legacy_direct_create on public.congregations for insert to authenticated with check (true);
+alter table public.profiles enable row level security;
+alter table public.admin_users enable row level security;
+create function public.is_admin(uid uuid) returns boolean language sql stable security definer
+set search_path=public as $$ select exists (select 1 from public.admin_users where user_id=uid) $$;
+create function public.my_congregation_id() returns uuid language sql stable security definer
+set search_path=public as $$ select congregation_id from public.profiles where id=auth.uid() $$;
+create policy block_all_client_access on public.admin_users for all to anon, authenticated
+using(false) with check(false);
+create policy "Profiles: Admin all" on public.profiles for all using(public.is_admin(auth.uid())) with check(public.is_admin(auth.uid()));
+create policy "Profiles: Read own" on public.profiles for select using(id=auth.uid());
+create policy "Profiles: Read congregation" on public.profiles for select using(congregation_id=public.my_congregation_id());
+create policy "Profiles: Update own" on public.profiles for update using(id=auth.uid()) with check(id=auth.uid());
+create policy "Congregations: Read own" on public.congregations for select using(
+  public.is_admin(auth.uid()) or exists(select 1 from public.profiles me where me.id=auth.uid() and me.congregation_id=congregations.id));
+create policy "Congregations: Admin write" on public.congregations for all using(public.is_admin(auth.uid())) with check(public.is_admin(auth.uid()));
+create policy "Congregations: Elder update" on public.congregations for update using(
+  exists(select 1 from public.profiles me where me.id=auth.uid() and me.privileges @> array['Elder']::text[] and me.congregation_id=congregations.id))
+with check(exists(select 1 from public.profiles me where me.id=auth.uid() and me.privileges @> array['Elder']::text[] and me.congregation_id=congregations.id));
+grant select,update on public.profiles to authenticated;
+grant select,insert,update on public.congregations to authenticated, anon;
+-- Exact function in the applied live April migration. Setup must go through
+-- its trusted transaction path, not rely on an absent fixture trigger.
+\ir ../supabase/migrations/20260402140000_profiles_allow_elder_admin_guest_toggle.sql
+create trigger trg_profiles_self_update_bounds before update on public.profiles
+for each row execute function public.profiles_enforce_self_update_bounds();
+create function public.set_updated_at() returns trigger language plpgsql set search_path=public as $$
+begin new.updated_at=now(); return new; end $$;
+create trigger trg_profiles_updated_at before update on public.profiles for each row execute function public.set_updated_at();
+create trigger trg_congregations_updated_at before update on public.congregations for each row execute function public.set_updated_at();
 
 create function public.assert_true(p boolean, label text) returns void language plpgsql as $$
 begin if p is distinct from true then raise exception 'Assertion failed: %', label; end if; end $$;
@@ -43,8 +70,12 @@ insert into auth.users (id,email,email_confirmed_at)
 select lpad(i::text,32,'0')::uuid, 'p'||i||'@example.test', now() from generate_series(1,7) i;
 insert into public.profiles(id) select id from auth.users;
 insert into public.admin_users values ('00000000-0000-0000-0000-000000000001');
+-- Fixture state only: each trusted update uses statement transaction context.
+begin;
+select set_config('app.allow_profile_congregation_update','1',true);
 update public.profiles set group_name='old group', is_congregation_guest=true, privileges=array['Regular Pioneer']
 where id = '00000000-0000-0000-0000-000000000002';
+commit;
 insert into public.congregations(id,name,address,midweek_day,midweek_start,weekend_day,weekend_start)
 values ('00000000-0000-0000-0000-000000000010','Manduriao','Fixture',3,'19:00',0,'10:00');
 
@@ -52,8 +83,11 @@ values ('00000000-0000-0000-0000-000000000010','Manduriao','Fixture',3,'19:00',0
 insert into auth.mfa_factors(user_id,status) values
  ('00000000-0000-0000-0000-000000000001','verified'),
  ('00000000-0000-0000-0000-000000000002','verified');
-update public.profiles set congregation_id='00000000-0000-0000-0000-000000000010'
+begin;
+select set_config('app.allow_profile_congregation_update','1',true);
+update public.profiles set congregation_id='00000000-0000-0000-0000-000000000010', privileges=array['Elder']
 where id='00000000-0000-0000-0000-000000000003';
+commit;
 
 set role anon;
 do $$ begin
@@ -154,6 +188,14 @@ select public.accept_congregation_setup_grant(:'valid') as workspace \gset
 select public.assert_true(public.accept_congregation_setup_grant(:'valid') = :'workspace', 'retry returns same workspace');
 select public.assert_true(public.can_manage_my_congregation_setup(:'workspace'), 'creator manages only assigned new workspace');
 select public.assert_true((select count(*)=1 and min(name)='Arevalo' from public.congregations), 'new member cannot read Manduriao');
+do $$ begin
+  update public.profiles set congregation_id='00000000-0000-0000-0000-000000000010' where id=auth.uid();
+  raise exception 'Expected direct profile reassignment denial';
+exception when others then if sqlerrm <> 'congregation assignment cannot be changed from profile' then raise; end if; end $$;
+do $$ begin
+  update public.profiles set privileges=array['Elder'] where id=auth.uid();
+  raise exception 'Expected elevation denial';
+exception when others then if sqlerrm <> 'Only elders may change congregation privileges' then raise; end if; end $$;
 select set_config('test.jwt','{"aal":"aal1"}',false);
 select public.assert_true(not public.can_manage_my_congregation_setup(:'workspace'), 'setup manager requires completed enrolled MFA');
 update public.congregations set address='MFA bypass' where id=:'workspace';
