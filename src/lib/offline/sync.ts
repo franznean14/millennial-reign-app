@@ -3,6 +3,7 @@
 import { cacheSetManyIfOutboxEmpty, outboxReadAll, outboxAcknowledge, type OutboxItem } from "./store";
 import { createSupabaseBrowserClient,createOutboxWriteClient } from "@/lib/supabase/client";
 import {verifiedDailyReceipt,verifiedLinkedReceipt} from "./write-receipts";
+import { fieldServicePilotEnabled } from "@/lib/db/field-service-contract";
 import { normalizeDailyHours } from "@/lib/db/dailyRecords";
 
 export function initOfflineSync() {
@@ -76,6 +77,8 @@ export function initOfflineSync() {
       const verified=await supabase.auth.getUser(session.access_token);
       if(verified.error||verified.data.user?.id!==owner)return false;
       const writer=createOutboxWriteClient(session.access_token);
+      // Unknown or protected owner: no direct legacy day/visit replay.
+      const pilot=await fieldServicePilotEnabled(owner,supabase);
       const stillOwner=async()=>{
         const next=await supabase.auth.getSession();
         return !next.error&&next.data.session?.user.id===owner&&next.data.session?.access_token===session.access_token;
@@ -99,7 +102,8 @@ export function initOfflineSync() {
       for(let i=0;i<items.length;){
         const item=items[i++],d=day(item);
         if(!owned(item)||!(await stillOwner()))continue;
-        if(item.type!=="upsert_profile"&&(paused()||!d||blocked.has(d)))continue;
+        if(item.type==="field_service_versioned")continue; // explicit exact retry only, never automatic scope-sensitive replay
+        if(item.type!=="upsert_profile"&&(pilot!==false||paused()||!d||blocked.has(d)))continue;
         if(item.type==="upsert_profile"&&profileBlocked)continue;
         let batch=[item],proved=false;
         try{

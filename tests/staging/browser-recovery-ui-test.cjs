@@ -1,0 +1,20 @@
+const {chromium}=require("playwright-core");const assert=require("node:assert/strict");const fs=require("node:fs");
+(async()=>{const b=await chromium.launch({executablePath:"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",headless:true});
+try{
+const ctx=await b.newContext({acceptDownloads:true});const p=await ctx.newPage();
+await p.goto("http://127.0.0.1:59374/ui.html?two");await p.getByRole("button",{name:"Synthetic login"}).click();await p.locator("input[type=number]").waitFor({timeout:10000});
+const two="22222222-2222-4222-8222-222222222222";
+await ctx.setOffline(true);await p.evaluate(async owner=>{await qa.seedFor(owner);await qa.seedLinkedFor(owner);},two);
+await p.getByRole("button",{name:"Review offline drafts",exact:true}).waitFor({timeout:10000});
+await p.getByRole("button",{name:"Review offline drafts",exact:true}).click();
+await p.getByRole("button",{name:"Pause legacy replay in this browser",exact:true}).click();
+await ctx.setOffline(false);await p.evaluate(()=>qa.start());
+await p.getByRole("button",{name:"Review offline drafts",exact:true}).click();
+await p.getByText("Correlated older linked request",{exact:false}).waitFor({timeout:15000});
+const downloadPromise=p.waitForEvent("download");await p.getByRole("button",{name:"Export verified owner’s drafts and markers",exact:true}).click();const dl=await downloadPromise;const path=await dl.path();const exported=JSON.parse(fs.readFileSync(path,"utf8"));
+assert.equal(exported.owner,two);assert.equal(exported.legacyQueue.length,2);assert.equal(exported.correlatedUnboundLinkedRequests.length,1);assert.equal(exported.studyMarkers.length,1);
+assert.ok(exported.legacyQueue.every(r=>!("revision" in r.payload)));assert.equal(exported.correlatedUnboundLinkedRequests[0].owner,undefined);
+console.log("PASS real OG recovery UI shown after offline enqueue; local pause possible offline; owner-bound exact draft/marker export and unique correlated unbound request (no revision/owner stamped)");
+const verified=await p.evaluate(owner=>qa.legacyOwnedFieldServiceDrafts(owner),two);assert.equal(verified.length,2);
+console.log("PASS export does not remove queue; explicit review remains necessary");
+}finally{await b.close()}})().catch(e=>{console.error(e);process.exit(1)});

@@ -31,7 +31,7 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: node --test scripts/cong-ministry-navigation.test.cjs scripts/offline-sync.test.cjs scripts/map-viewport.test.cjs scripts/app-theme.test.cjs scripts/elder-permission-refresh.test.mjs
+      - run: node --test scripts/cong-ministry-navigation.test.cjs scripts/offline-sync.test.cjs scripts/map-viewport.test.cjs scripts/app-theme.test.cjs scripts/elder-permission-refresh.test.mjs tests/field-service-wire.test.mjs
       - name: Verified congregation setup database tests
         run: |
           if ! command -v pg_config >/dev/null || [ ! -x "$(pg_config --bindir)/initdb" ]; then
@@ -43,4 +43,6 @@ jobs:
         run: PG_BIN="$(pg_config --bindir)" scripts/run-profile-insert-scope-guard-db-test.sh
       - name: Primary geographic territories database tests
         run: PG_BIN="$(pg_config --bindir)" scripts/run-congregation-territory-db-test.sh
+      - name: Field service versioned contract tests
+        run: PATH="$(pg_config --bindir):$PATH" tests/run-field-service-contract.sh
       - run: npm run build

@@ -1,0 +1,3 @@
+import "./harness-entry";
+import {legacyOwnedFieldServiceDrafts,legacyFieldServiceMarkers,readVersionedDay,stageVersionedPayload,replayVersionedPayload} from "@/lib/db/field-service-contract";
+Object.assign((window as any).qa,{legacyOwnedFieldServiceDrafts,legacyFieldServiceMarkers,readVersionedDay,stageVersionedPayload,replayVersionedPayload});
