@@ -45,4 +45,8 @@ jobs:
         run: PG_BIN="$(pg_config --bindir)" scripts/run-congregation-territory-db-test.sh
       - name: Field service versioned contract tests
         run: PATH="$(pg_config --bindir):$PATH" tests/run-field-service-contract.sh
+      - name: Meeting program role defaults (synthetic)
+        run: node --experimental-strip-types --test scripts/meeting-role-defaults.test.mjs
+      - name: Primary weekly operational duty tests
+        run: PG_BIN="$(pg_config --bindir)" scripts/run-congregation-duties-db-test.sh
       - run: npm run build
