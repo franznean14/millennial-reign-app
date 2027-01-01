@@ -102,6 +102,7 @@ values ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 \ir ../supabase/migrations/20270101161700_owner_meeting_pilot.sql
 \ir ../supabase/migrations/20270101163300_automatic_program_week.sql
 \ir ../supabase/migrations/20270101164231_recurring_meeting_schedule.sql
+\ir ../supabase/migrations/20270101175115_read_saved_workbook_metadata.sql
 insert into auth.users(id,email,email_confirmed_at,is_anonymous)
 select lpad(i::text,32,'0')::uuid,'p'||i||'@example.test',now(),false from generate_series(12,15) i;
 insert into public.profiles(id,congregation_id,first_name,last_name,privileges)
@@ -184,6 +185,18 @@ select set_config('test.i',public.register_primary_program_import(current_settin
 select public.assert_true(public.register_primary_program_import(current_setting('test.a')::uuid,'english-s38-2026-08-v2',current_setting('test.doc')::jsonb)::text=current_setting('test.i'),'idempotent fingerprint');
 do $$ begin perform public.register_primary_program_import(current_setting('test.a')::uuid,'english-s38-2026-08-v2',jsonb_set(current_setting('test.changed')::jsonb,'{sourceFingerprint}',to_jsonb(repeat('a',64)))); raise exception 'fingerprint collision accepted'; exception when invalid_parameter_value then null; end $$;
 select set_config('test.j',public.register_primary_program_import(current_setting('test.a')::uuid,'english-s38-2026-08-v2',current_setting('test.changed')::jsonb)::text,false);
+-- Reviewed workbook can be browsed even before any occurrence is activated.
+select set_config('test.saved_read',public.read_primary_program_import(current_setting('test.a')::uuid,current_setting('test.i')::uuid)::text,false);
+select public.assert_true(current_setting('test.saved_read')::jsonb->'metadata'=current_setting('test.doc')::jsonb,'exact registered metadata independent of meeting');
+select public.assert_true(current_setting('test.saved_read')::jsonb->>'account_id'=current_setting('test.uid') and current_setting('test.saved_read')::jsonb->>'congregation_id'=current_setting('test.a') and current_setting('test.saved_read')::jsonb->>'id'=current_setting('test.i') and not(current_setting('test.saved_read')::jsonb?'registered_by'),'explicit scope/id and no registrar identity');
+select public.assert_true(public.read_primary_program_import(current_setting('test.a')::uuid,current_setting('test.j')::uuid)->'metadata'=current_setting('test.changed')::jsonb,'distinct version remains independent');
+do $$ begin perform public.read_primary_program_import(current_setting('test.b')::uuid,current_setting('test.i')::uuid); raise exception 'cross-congregation read'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.read_primary_program_import(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000999999'); raise exception 'unknown workbook read'; exception when invalid_parameter_value then null; end $$;
+select public.assert_true(not has_function_privilege('anon','public.read_primary_program_import(uuid,uuid)','EXECUTE') and not has_function_privilege('anon','cong_private.read_primary_program_import(uuid,uuid)','EXECUTE'),'no anonymous workbook read');
+select set_config('test.uid','00000000-0000-0000-0000-000000000002',false);
+do $$ begin perform public.read_primary_program_import(current_setting('test.a')::uuid,current_setting('test.i')::uuid); raise exception 'helper full workbook read'; exception when insufficient_privilege then null; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+
 select public.activate_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.m')::uuid,1);
 select public.assert_true(jsonb_array_length(public.preview_primary_program_import(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.i')::uuid)->'diff')=8,'initial workbook slot diff');
 select public.apply_primary_program_import(current_setting('test.a')::uuid,current_setting('test.m')::uuid,2,null,current_setting('test.i')::uuid);
@@ -332,6 +345,7 @@ update cong_private.planner_rollout set enabled=false,changed_at=now() where con
 set role authenticated;
 select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
 do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'disabled program planner read'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.read_primary_program_import(current_setting('test.a')::uuid,current_setting('test.i')::uuid); raise exception 'disabled workbook read'; exception when insufficient_privilege then null; end $$;
 do $$ begin perform public.set_primary_regular_conductor(current_setting('test.a')::uuid,null,0); raise exception 'disabled program write'; exception when insufficient_privilege then null; end $$;
 select set_config('test.uid','00000000-0000-0000-0000-000000000014',false);
 do $$ begin perform public.list_my_primary_program_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date); raise exception 'disabled program owner read'; exception when insufficient_privilege then null; end $$;
@@ -355,6 +369,7 @@ values(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000001',tr
 select public.assert_true(not cong_private.program_overseer(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000001'),'pilot is not real overseer');
 set role authenticated;
 select public.assert_true((public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date)->>'can_manage_nonstudent')::boolean,'exact owner sees full planner');
+select public.assert_true(public.read_primary_program_import(current_setting('test.a')::uuid,current_setting('test.i')::uuid)->'metadata'=current_setting('test.doc')::jsonb,'authorized pilot sees saved issue without occurrence');
 select public.assert_true(jsonb_array_length(public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.e')::uuid)->'slots')=6,'pilot sees all six weekend slots');
 -- Pair review also records a pilot revision; revocation never leaves a
 -- review that can be reused by an ordinary appointed overseer.
@@ -399,6 +414,7 @@ reset role;
 delete from auth.sessions where id='00000000-0000-0000-0000-000000000001';
 set role authenticated;
 do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'pilot revoked session'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.read_primary_program_import(current_setting('test.a')::uuid,current_setting('test.i')::uuid); raise exception 'revoked session workbook read'; exception when insufficient_privilege then null; end $$;
 reset role;
 insert into auth.sessions values('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000001');
 select set_config('test.pilotrev',(select revision::text from cong_private.duty_occurrences where id=current_setting('test.e')::uuid),false);
@@ -417,6 +433,7 @@ update cong_private.planner_owner_pilot set enabled=true,revision=2,expires_at=n
 set role authenticated;
 select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
 do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'expired pilot read'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.read_primary_program_import(current_setting('test.a')::uuid,current_setting('test.i')::uuid); raise exception 'expired pilot workbook read'; exception when insufficient_privilege then null; end $$;
 reset role;
 update cong_private.planner_owner_pilot set expires_at=now()+interval '1 day' where congregation_id=current_setting('test.a')::uuid;
 set role authenticated;
