@@ -107,6 +107,17 @@ select public.assert_true(not cong_private.valid_territory_boundary('[{"latitude
 select public.assert_true(not cong_private.valid_territory_boundary('[{"latitude":0,"longitude":0,"extra":1},{"latitude":1,"longitude":0},{"latitude":1,"longitude":1}]'),'extra field');
 select public.assert_true(not cong_private.valid_territory_boundary((select jsonb_agg(jsonb_build_object('latitude',i,'longitude',i)) from generate_series(1,251) i)),'over 250');
 
+-- Malformed display labels must disappear from choices, rather than
+-- blocking other territory reads. Unicode control and whitespace fixtures.
+select public.assert_true(cong_private.safe_territory_label(U&'\00A0Group A\2003',120)='Group A','Unicode outer whitespace normalized');
+select public.assert_true(cong_private.safe_territory_label('A'||chr(10)||'B',250) is null,'embedded line break rejected');
+select public.assert_true(cong_private.safe_territory_label('A'||chr(8238)||'B',250) is null,'bidi format control rejected');
+select public.assert_true(cong_private.safe_territory_label(repeat('x',251),250) is null,'oversized name rejected');
+insert into auth.users(id,email,email_confirmed_at,is_anonymous)
+values ('00000000-0000-0000-0000-000000000011','malformed@example.test',now(),false);
+insert into public.profiles(id,first_name,last_name,congregation_id,group_name)
+values ('00000000-0000-0000-0000-000000000011',repeat('x',251),'Bad','00000000-0000-0000-0000-000000000010','Group'||chr(8238)||'Bad');
+
 set role anon;
 do $$ begin perform public.list_my_territories(current_setting('test.a')::uuid); raise exception 'anon listed'; exception when insufficient_privilege then null; end $$;
 reset role;
@@ -116,7 +127,8 @@ select set_config('test.jwt','{"aal":"aal1"}',false);
 do $$ begin perform public.list_my_territories(current_setting('test.a')::uuid); raise exception 'MFA bypass'; exception when insufficient_privilege then null; end $$;
 select set_config('test.jwt','{"aal":"aal2"}',false);
 select public.assert_true((public.list_my_territories(current_setting('test.a')::uuid)->>'can_manage')::boolean,'elder manager');
-select public.assert_true(jsonb_array_length(public.list_my_territories(current_setting('test.a')::uuid)->'assignment_options')=5,'options only verified non-guests in primary: four members and group');
+select public.assert_true(jsonb_array_length(public.list_my_territories(current_setting('test.a')::uuid)->'assignment_options')=5,'options only verified non-guests with safe display labels in primary: four members and group');
+do $$ begin perform public.save_my_territory(current_setting('test.a')::uuid,current_setting('test.t')::uuid,0,'Forbidden',current_setting('test.poly')::jsonb,'00000000-0000-0000-0000-000000000011',null); raise exception 'unsafe assignment label'; exception when invalid_parameter_value then null; end $$;
 do $$ begin perform public.list_my_territories(current_setting('test.b')::uuid); raise exception 'secondary bypass'; exception when insufficient_privilege then null; end $$;
 do $$ begin perform public.save_my_territory(current_setting('test.b')::uuid,current_setting('test.t')::uuid,0,'Forbidden',current_setting('test.poly')::jsonb,null,null); raise exception 'secondary save'; exception when insufficient_privilege then null; end $$;
 do $$ begin perform 1 from cong_private.geographic_territories; raise exception 'private table exposed'; exception when insufficient_privilege then null; end $$;

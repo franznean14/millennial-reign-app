@@ -108,20 +108,58 @@ language sql stable set search_path='' as $$
     and p.is_congregation_guest is false and cong_private.setup_actor_verified()
 $$;
 
+-- These legacy profile fields are editable display labels, NOT authority.
+-- Filter malformed or excessive labels so one publisher cannot block every
+-- manager's territory snapshot. Whitespace/codepoints mirror Foundation;
+-- SQL text cannot contain NUL. Supabase databases are UTF-8.
+create function cong_private.safe_territory_label(raw text,max_length integer)
+returns text language plpgsql immutable set search_path='' as $$
+declare label text:=btrim(raw,U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\200B\2028\2029\202F\205F\3000');
+begin
+  if label is null or char_length(label) not between 1 and max_length then return null; end if;
+  if exists(select 1 from generate_series(1,char_length(label)) i
+    cross join lateral (select ascii(substr(label,i,1)) cp) x
+    where cp between 1 and 31
+      or cp between 127 and 159
+      or cp=173
+      or cp between 1536 and 1541
+      or cp=1564
+      or cp=1757
+      or cp=1807
+      or cp between 2192 and 2193
+      or cp=2274
+      or cp=6158
+      or cp between 8203 and 8207
+      or cp between 8234 and 8238
+      or cp between 8288 and 8292
+      or cp between 8294 and 8303
+      or cp=65279
+      or cp between 65529 and 65531
+      or cp=69821
+      or cp=69837
+      or cp between 78896 and 78911
+      or cp between 113824 and 113827
+      or cp between 119155 and 119162
+      or cp=917505
+      or cp between 917536 and 917631) then return null; end if;
+  return label;
+end $$;
+
 create function cong_private.territory_assignment_options(scope uuid)
 returns table(member_id uuid,group_name text,label text)
 language sql stable set search_path='' as $$
   with eligible as (
-    select p.* from public.profiles p join auth.users u on u.id=p.id
+    select p.id,
+      cong_private.safe_territory_label(concat_ws(' ',p.first_name,p.last_name),250) member_label,
+      cong_private.safe_territory_label(p.group_name,120) group_label
+    from public.profiles p join auth.users u on u.id=p.id
     where p.congregation_id=scope and p.is_congregation_guest is false
       and u.email_confirmed_at is not null and u.is_anonymous is not true
   )
-  select id,null::text,btrim(concat_ws(' ',first_name,last_name)) from eligible
-    where char_length(btrim(concat_ws(' ',first_name,last_name)))>0
+  select id,null::text,member_label from eligible where member_label is not null
   union all
-  select null::uuid,btrim(group_name),btrim(group_name) from eligible
-    where char_length(btrim(group_name)) between 1 and 120
-    group by btrim(group_name)
+  select null::uuid,group_label,group_label from eligible
+    where group_label is not null group by group_label
 $$;
 
 -- Assignment labels are computed from current eligible primary members. A
@@ -132,17 +170,17 @@ returns jsonb language sql stable set search_path='' as $$
     'revision',t.revision,'assignment',o.label,'assignment_member_id',o.member_id,
     'assignment_group_name',o.group_name)
   from (select 1) stub left join lateral (
-    select p.id as member_id,null::text as group_name,btrim(concat_ws(' ',p.first_name,p.last_name)) as label
+    select p.id as member_id,null::text as group_name,cong_private.safe_territory_label(concat_ws(' ',p.first_name,p.last_name),250) as label
     from public.profiles p join auth.users u on u.id=p.id
     where p.id=t.assignment_member_id and p.congregation_id=t.congregation_id
       and p.is_congregation_guest is false and u.email_confirmed_at is not null and u.is_anonymous is not true
-      and char_length(btrim(concat_ws(' ',p.first_name,p.last_name)))>0
+      and cong_private.safe_territory_label(concat_ws(' ',p.first_name,p.last_name),250) is not null
     union all
     select null::uuid,t.assignment_group_name,t.assignment_group_name where exists(
       select 1 from public.profiles p join auth.users u on u.id=p.id
       where p.congregation_id=t.congregation_id and p.is_congregation_guest is false
         and u.email_confirmed_at is not null and u.is_anonymous is not true
-        and btrim(p.group_name)=t.assignment_group_name)
+        and cong_private.safe_territory_label(p.group_name,120)=t.assignment_group_name)
     limit 1
   ) o on true
 $$;
@@ -172,7 +210,8 @@ create function cong_private.save_my_territory(
   geographic_boundary jsonb,assignment_member_id uuid,assignment_group_name text
 ) returns jsonb language plpgsql security definer set search_path='' as $$
 declare actor uuid:=auth.uid(); p public.profiles; t cong_private.geographic_territories;
-  clean_name text:=btrim(territory_name); clean_group text:=nullif(btrim(assignment_group_name),'');
+  clean_name text:=cong_private.safe_territory_label(territory_name,80);
+  clean_group text:=cong_private.safe_territory_label(assignment_group_name,120);
 begin
   if not cong_private.setup_actor_verified() then raise exception 'territory_scope_forbidden' using errcode='42501'; end if;
   -- Fail closed before touching arbitrary congregation locks. Scope is
@@ -180,7 +219,7 @@ begin
   if not exists(select 1 from cong_private.primary_territory_scope(expected_congregation) s where s.can_manage)
   then raise exception 'territory_scope_forbidden' using errcode='42501'; end if;
   if territory_id is null or expected_revision is null or expected_revision<0 or expected_revision=2147483647
-    or clean_name is null or char_length(clean_name) not between 1 and 80 or clean_name ~ '[[:cntrl:]]'
+    or clean_name is null or (assignment_group_name is not null and clean_group is null)
     or not cong_private.valid_territory_boundary(geographic_boundary)
     or (assignment_member_id is not null and clean_group is not null)
     or (clean_group is not null and char_length(clean_group)>120)
@@ -202,8 +241,8 @@ begin
     perform 1 from public.profiles target join auth.users u on u.id=target.id
       where target.congregation_id=p.congregation_id and target.is_congregation_guest is false
         and u.email_confirmed_at is not null and u.is_anonymous is not true
-        and ((target.id=assignment_member_id and char_length(btrim(concat_ws(' ',target.first_name,target.last_name)))>0)
-          or btrim(target.group_name)=clean_group)
+        and ((target.id=assignment_member_id and cong_private.safe_territory_label(concat_ws(' ',target.first_name,target.last_name),250) is not null)
+          or cong_private.safe_territory_label(target.group_name,120)=clean_group)
       order by target.id limit 1 for share of target,u;
     if not found then raise exception 'territory_assignment_invalid' using errcode='22023'; end if;
   end if;
@@ -247,7 +286,7 @@ revoke execute on function
   cong_private.territory_orientation(double precision,double precision,double precision,double precision,double precision,double precision),
   cong_private.territory_on_segment(double precision,double precision,double precision,double precision,double precision,double precision),
   cong_private.valid_territory_boundary(jsonb),cong_private.primary_territory_scope(uuid),
-  cong_private.territory_assignment_options(uuid),cong_private.territory_response(cong_private.geographic_territories),
+  cong_private.safe_territory_label(text,integer),cong_private.territory_assignment_options(uuid),cong_private.territory_response(cong_private.geographic_territories),
   cong_private.list_my_territories(uuid),cong_private.save_my_territory(uuid,uuid,integer,text,jsonb,uuid,text),
   public.list_my_territories(uuid),public.save_my_territory(uuid,uuid,integer,text,jsonb,uuid,text)
 from public,anon,authenticated;
