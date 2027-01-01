@@ -1,0 +1,305 @@
+-- Synthetic disposable PostgreSQL fixture. Never run on a linked/production database.
+create role anon;
+create role authenticated;
+create schema auth;
+create function auth.uid() returns uuid language sql stable as $$
+  select nullif(current_setting('test.uid',true), '')::uuid
+$$;
+create function auth.jwt() returns jsonb language sql stable as $$
+  select coalesce(nullif(current_setting('test.jwt',true),''),'{}')::jsonb
+$$;
+grant usage on schema auth to authenticated, anon;
+create table auth.users (id uuid primary key, email text unique, email_confirmed_at timestamptz, is_anonymous boolean default false);
+create type auth.factor_status as enum ('unverified','verified');
+create table auth.mfa_factors (id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users, status auth.factor_status not null);
+create table public.admin_users (user_id uuid primary key references auth.users);
+create table public.profiles (
+  id uuid primary key references auth.users, congregation_id uuid, group_name text,
+  is_congregation_guest boolean not null default false, updated_at timestamptz not null default now(),
+  privileges text[] not null default '{}', role text not null default 'user',
+  first_name text not null default 'Synthetic', last_name text not null default 'Publisher',
+  check (role in ('user','admin','superadmin'))
+);
+create table public.congregations (
+  id uuid primary key default gen_random_uuid(), name text unique not null, address text,
+  midweek_day smallint not null, midweek_start time not null, weekend_day smallint not null, weekend_start time not null,
+  business_witnessing_enabled boolean not null default false,
+  lat numeric, lng numeric, meeting_duration_minutes integer not null default 105,
+  created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+  check (midweek_day between 1 and 5), check (weekend_day in (0,6))
+);
+-- Live schema metadata verified 2027-01-01: actual admin/elder/own
+-- policies and profile assignment trigger, not a permissive stand-in.
+alter table public.congregations enable row level security;
+alter table public.profiles enable row level security;
+alter table public.admin_users enable row level security;
+create function public.is_admin(uid uuid) returns boolean language sql stable security definer
+set search_path=public as $$ select exists (select 1 from public.admin_users where user_id=uid) $$;
+create function public.my_congregation_id() returns uuid language sql stable security definer
+set search_path=public as $$ select congregation_id from public.profiles where id=auth.uid() $$;
+create policy block_all_client_access on public.admin_users for all to anon, authenticated
+using(false) with check(false);
+create policy "Profiles: Admin all" on public.profiles for all using(public.is_admin(auth.uid())) with check(public.is_admin(auth.uid()));
+create policy "Profiles: Read own" on public.profiles for select using(id=auth.uid());
+create policy "Profiles: Read congregation" on public.profiles for select using(congregation_id=public.my_congregation_id());
+create policy "Profiles: Update own" on public.profiles for update using(id=auth.uid()) with check(id=auth.uid());
+create policy "Congregations: Read own" on public.congregations for select using(
+  public.is_admin(auth.uid()) or exists(select 1 from public.profiles me where me.id=auth.uid() and me.congregation_id=congregations.id));
+create policy "Congregations: Admin write" on public.congregations for all using(public.is_admin(auth.uid())) with check(public.is_admin(auth.uid()));
+create policy "Congregations: Elder update" on public.congregations for update using(
+  exists(select 1 from public.profiles me where me.id=auth.uid() and me.privileges @> array['Elder']::text[] and me.congregation_id=congregations.id))
+with check(exists(select 1 from public.profiles me where me.id=auth.uid() and me.privileges @> array['Elder']::text[] and me.congregation_id=congregations.id));
+grant select,update on public.profiles to authenticated;
+grant select,insert,update on public.congregations to authenticated, anon;
+-- Exact function in the applied live April migration. Setup must go through
+-- its trusted transaction path, not rely on an absent fixture trigger.
+\ir ../supabase/migrations/20260402140000_profiles_allow_elder_admin_guest_toggle.sql
+create trigger trg_profiles_self_update_bounds before update on public.profiles
+for each row execute function public.profiles_enforce_self_update_bounds();
+create function public.set_updated_at() returns trigger language plpgsql set search_path=public as $$
+begin new.updated_at=now(); return new; end $$;
+create trigger trg_profiles_updated_at before update on public.profiles for each row execute function public.set_updated_at();
+create trigger trg_congregations_updated_at before update on public.congregations for each row execute function public.set_updated_at();
+
+create function public.assert_true(p boolean, label text) returns void language plpgsql as $$
+begin if p is distinct from true then raise exception 'Assertion failed: %', label; end if; end $$;
+
+\ir ../supabase/migrations/20261221095135_verified_congregation_setup.sql
+\ir ../supabase/migrations/20270101110622_additional_congregation_setup.sql
+create policy "Profiles: Insert own" on public.profiles for insert with check(id=auth.uid());
+grant insert on public.profiles to authenticated,anon;
+\ir ../supabase/migrations/20270101131005_profile_insert_scope_guard.sql
+\ir ../supabase/migrations/20270101131800_geographic_territories_primary.sql
+
+insert into auth.users(id,email,email_confirmed_at,is_anonymous)
+select lpad(i::text,32,'0')::uuid,'p'||i||'@example.test',case when i=8 then null else now() end,i=9
+from generate_series(1,9) i;
+insert into public.profiles(id,first_name,last_name) select id,'Synthetic','Member '||right(id::text,1) from auth.users;
+insert into public.congregations(id,name,address,midweek_day,midweek_start,weekend_day,weekend_start)
+values ('00000000-0000-0000-0000-000000000010','Primary A','Fixture',3,'19:00',0,'10:00'),
+ ('00000000-0000-0000-0000-000000000020','Primary B','Fixture',3,'19:00',0,'10:00');
+begin;
+select set_config('app.allow_profile_congregation_update','1',true);
+update public.profiles set congregation_id='00000000-0000-0000-0000-000000000010', group_name='Group A' where id not in ('00000000-0000-0000-0000-000000000005','00000000-0000-0000-0000-000000000006');
+update public.profiles set congregation_id='00000000-0000-0000-0000-000000000020', group_name='Group B', privileges=array['Elder'] where id='00000000-0000-0000-0000-000000000005';
+update public.profiles set privileges=array['Elder'] where id='00000000-0000-0000-0000-000000000001';
+update public.profiles set privileges=array['Ministerial Servant'] where id='00000000-0000-0000-0000-000000000002';
+update public.profiles set privileges=array['Elder'],is_congregation_guest=true where id='00000000-0000-0000-0000-000000000004';
+update public.profiles set role='superadmin' where id='00000000-0000-0000-0000-000000000007';
+commit;
+insert into public.admin_users values ('00000000-0000-0000-0000-000000000007');
+insert into auth.mfa_factors(user_id,status) values ('00000000-0000-0000-0000-000000000001','verified');
+-- Synthetic additional membership in B does not authorize ordinary B records.
+insert into cong_private.setup_grants(id,recipient,issued_by,congregation_name,congregation_address,verification_reference,midweek_day,midweek_start,weekend_day,weekend_start,retained_workspace_id,redeemed_at,congregation_id)
+values ('00000000-0000-0000-0000-000000000030','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000007','Primary B','Fixture','Synthetic verification',3,'19:00',0,'10:00','00000000-0000-0000-0000-000000000010',now(),'00000000-0000-0000-0000-000000000020');
+insert into cong_private.additional_memberships(account_id,congregation_id,setup_grant_id)
+values ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-000000000030');
+
+\ir ../supabase/migrations/20270101135000_primary_weekly_duties.sql
+\ir ../supabase/migrations/20270101135500_primary_meeting_program.sql
+insert into auth.users(id,email,email_confirmed_at,is_anonymous)
+select lpad(i::text,32,'0')::uuid,'p'||i||'@example.test',now(),false from generate_series(12,15) i;
+insert into public.profiles(id,congregation_id,first_name,last_name,privileges)
+select id,'00000000-0000-0000-0000-000000000010','Program','Synthetic',case when id='00000000-0000-0000-0000-000000000013' then array['Elder']::text[] else '{}'::text[] end
+from auth.users where id in ('00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000013','00000000-0000-0000-0000-000000000014','00000000-0000-0000-0000-000000000015');
+insert into auth.mfa_factors(user_id,status) values ('00000000-0000-0000-0000-000000000002','verified'),('00000000-0000-0000-0000-000000000013','verified');
+select set_config('test.a','00000000-0000-0000-0000-000000000010',false);
+select set_config('test.b','00000000-0000-0000-0000-000000000020',false);
+select set_config('test.t','00000000-0000-0000-0000-000000000100',false);
+select set_config('test.w',(date_trunc('week',now() at time zone 'Asia/Manila')::date+7)::text,false);
+select set_config('test.jwt', jsonb_build_object('aal','aal2','iat',extract(epoch from now())::bigint,'exp',extract(epoch from now()+interval '1 hour')::bigint)::text,false);
+-- Synthetic document in the exact parser Codable shape; factual standard role
+-- labels only, no real workbook body or any real profile data.
+create function public.program_fixture(fingerprint text,changed_title text)
+returns jsonb language sql stable as $$
+with issue as (select date_trunc('month',current_setting('test.w')::date)::date as issue_day),
+ weeks as (select d::date as week_day from issue cross join lateral generate_series(issue.issue_day,(issue.issue_day+interval '2 months'-interval '1 day')::date,'1 day'::interval) d where extract(isodow from d)=1),
+ parts as (select jsonb_agg(jsonb_build_object('number',n,'section',section,'title',title,'durationMinutes',minutes,'kind',kind,'format',format,
+     'references','[]'::jsonb,'slots',cong_private.program_part_rules(kind)) order by n) data
+  from (values (1,'treasures','Invented teaching theme',10,'treasuresTalk','talk'),
+     (2,'treasures','Spiritual Gems',10,'spiritualGems','questionAndAnswer'),
+     (3,'treasures','Bible Reading',4,'bibleReading','reading'),
+     (4,'fieldMinistry',changed_title,5,'startingConversation','demonstration'),
+     (5,'living','Local Needs',15,'localNeeds','other'),
+     (6,'living','Congregation Bible Study',30,'congregationBibleStudy','study')) p(n,section,title,minutes,kind,format))
+select jsonb_build_object('sourceFingerprint',fingerprint,
+  'issue',jsonb_build_object('startYear',extract(year from issue.issue_day),'startMonth',extract(month from issue.issue_day),
+    'expectedWeekStarts',(select jsonb_agg(jsonb_build_object('year',extract(year from w.week_day),'month',extract(month from w.week_day),'day',extract(day from w.week_day)) order by w.week_day) from weeks w)),
+  'weeks',(select jsonb_agg(jsonb_build_object('start',jsonb_build_object('year',extract(year from w.week_day),'month',extract(month from w.week_day),'day',extract(day from w.week_day)),
+    'end',jsonb_build_object('year',extract(year from w.week_day+6),'month',extract(month from w.week_day+6),'day',extract(day from w.week_day+6)),
+    'parts',parts.data,'possibleExceptions','[]'::jsonb) order by w.week_day) from weeks w cross join parts),
+  'reviewIssues','[]'::jsonb) from issue
+$$;
+select set_config('test.doc',public.program_fixture(repeat('a',64),'Starting a Conversation')::text,false);
+select set_config('test.changed',public.program_fixture(repeat('b',64),'Starting a Conversation: Reviewed change')::text,false);
+select public.assert_true(cong_private.program_validate_import(current_setting('test.doc')::jsonb) is not null,'synthetic exact import payload valid');
+select public.assert_true(cong_private.program_validate_import(jsonb_set(current_setting('test.doc')::jsonb,'{weeks,0,parts,3,slots,0,qualification}','"elder"')) is null,'tampered typed role rejected');
+select public.assert_true(cong_private.program_validate_import(jsonb_set(current_setting('test.doc')::jsonb,'{weeks,0,parts,3,number}','3')) is null,'duplicate part rejected');
+select public.assert_true(cong_private.program_validate_import(jsonb_set(current_setting('test.doc')::jsonb,'{reviewIssues}','[{"code":"unclearPartType"}]')) is null,'unresolved parser diagnostic rejected');
+select public.assert_true(cong_private.program_validate_import(current_setting('test.doc')::jsonb #- '{weeks,0}') is null,'missing reviewed index week rejected');
+select public.assert_true(cong_private.program_validate_import(jsonb_set(current_setting('test.doc')::jsonb,'{weeks,0,possibleExceptions}','["memorialWeek"]')) is null,'unreviewed calendar exception rejected');
+set role anon;
+do $$ begin perform public.list_my_primary_program_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date); raise exception 'anon program read'; exception when insufficient_privilege then null; end $$;
+reset role;
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000007',false);
+do $$ begin perform public.list_primary_program_authorities(current_setting('test.a')::uuid); raise exception 'global admin program authority'; exception when insufficient_privilege then null;end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000004',false);
+do $$ begin perform public.list_my_primary_program_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date); raise exception 'guest program own projection'; exception when insufficient_privilege then null;end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
+do $$ begin perform public.list_primary_program_authorities(current_setting('test.b')::uuid); raise exception 'secondary metadata membership program authority'; exception when insufficient_privilege then null;end $$;
+do $$ begin perform 1 from cong_private.program_imports; raise exception 'direct private import read'; exception when insufficient_privilege then null;end $$;
+select public.configure_primary_duty_timezone(current_setting('test.a')::uuid,'Asia/Manila');
+select public.save_primary_duty_template(current_setting('test.a')::uuid,current_setting('test.t')::uuid,0,current_setting('test.w')::date,'Microphone','weekend',1,true);
+select public.set_primary_duty_eligibility(current_setting('test.a')::uuid,current_setting('test.t')::uuid,'00000000-0000-0000-0000-000000000014',0,true);
+select set_config('test.m',public.generate_primary_duty_meeting(current_setting('test.a')::uuid,current_setting('test.w')::date,'midweek')::text,false);
+select set_config('test.e',public.generate_primary_duty_meeting(current_setting('test.a')::uuid,current_setting('test.w')::date,'weekend')::text,false);
+do $$ begin perform public.activate_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.m')::uuid,1); raise exception 'elder not appointed program activated'; exception when insufficient_privilege then null; end $$;
+select public.assert_true(public.set_primary_program_authority(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000013','overseer',0,true)=1,'explicit overseer appointment');
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+select public.set_primary_program_authority(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000002','student_helper',0,true);
+select set_config('test.i',public.register_primary_program_import(current_setting('test.a')::uuid,'english-s38-2026-08-v2',current_setting('test.doc')::jsonb)::text,false);
+select public.assert_true(public.register_primary_program_import(current_setting('test.a')::uuid,'english-s38-2026-08-v2',current_setting('test.doc')::jsonb)::text=current_setting('test.i'),'idempotent fingerprint');
+do $$ begin perform public.register_primary_program_import(current_setting('test.a')::uuid,'english-s38-2026-08-v2',jsonb_set(current_setting('test.changed')::jsonb,'{sourceFingerprint}',to_jsonb(repeat('a',64)))); raise exception 'fingerprint collision accepted'; exception when invalid_parameter_value then null; end $$;
+select set_config('test.j',public.register_primary_program_import(current_setting('test.a')::uuid,'english-s38-2026-08-v2',current_setting('test.changed')::jsonb)::text,false);
+select public.activate_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.m')::uuid,1);
+select public.assert_true(jsonb_array_length(public.preview_primary_program_import(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.i')::uuid)->'diff')=8,'initial workbook slot diff');
+select public.apply_primary_program_import(current_setting('test.a')::uuid,current_setting('test.m')::uuid,2,null,current_setting('test.i')::uuid);
+select public.assert_true(public.apply_primary_program_import(current_setting('test.a')::uuid,current_setting('test.m')::uuid,3,current_setting('test.i')::uuid,current_setting('test.i')::uuid)=3,'identical reimport no-op');
+do $$ begin perform public.transition_primary_duty_meeting(current_setting('test.a')::uuid,current_setting('test.m')::uuid,3,'review'); raise exception 'duty-only review bypass'; exception when invalid_parameter_value then null; end $$;
+do $$ begin perform public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.m')::uuid,3,'review'); raise exception 'unassigned combined reviewed'; exception when invalid_parameter_value then null; end $$;
+-- Select candidate per role from exact scoped approved pool only, via explicit
+-- approver RPC. Fixture does not imply automated human assignment.
+do $$ declare k text; def integer; target uuid; rev integer:=3;
+begin
+  for k,def in select s->>'slot_key',(s->>'definition_revision')::integer from jsonb_array_elements(public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.m')::uuid)->'slots') s loop
+    target:=case when k='part:4:assistant' or k='part:6:reader' then '00000000-0000-0000-0000-000000000012'::uuid
+      when k like 'part:3:%' or k like 'part:4:%' then '00000000-0000-0000-0000-000000000003'::uuid
+      else '00000000-0000-0000-0000-000000000001'::uuid end;
+    rev:=public.set_primary_program_eligibility(current_setting('test.a')::uuid,current_setting('test.m')::uuid,rev,k,def,target,0,true);
+  end loop;
+  perform set_config('test.r',rev::text,false);
+end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000002',false);
+select public.assert_true(jsonb_array_length(public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.m')::uuid)->'slots')=3,'student helper sees only three student/assistant roles');
+select public.assert_true(jsonb_array_length(public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date)->'meetings')=1,'student helper discovers only activated program meeting');
+do $$ begin perform public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'part:1:presenter','00000000-0000-0000-0000-000000000001',false,'manual_override'); raise exception 'helper nonstudent assigned'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.set_primary_program_eligibility(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'part:3:student',1,'00000000-0000-0000-0000-000000000014',0,true); raise exception 'helper approved eligibility'; exception when insufficient_privilege then null; end $$;
+select set_config('test.r',public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'part:3:student','00000000-0000-0000-0000-000000000003',false,'manual_override')::text,false);
+select set_config('test.r',public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'part:4:student','00000000-0000-0000-0000-000000000003',false,'manual_override')::text,false);
+select set_config('test.r',public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'part:4:assistant','00000000-0000-0000-0000-000000000012',false,'manual_override')::text,false);
+do $$ begin perform public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'review'); raise exception 'helper combined reviewed'; exception when insufficient_privilege then null; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+do $$ declare k text; target uuid; rev integer:=current_setting('test.r')::integer;
+begin
+  for k in select s->>'slot_key' from jsonb_array_elements(public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.m')::uuid)->'slots') s
+    where s#>>'{definition,student}'='false' loop
+    target:=case when k='part:6:reader' then '00000000-0000-0000-0000-000000000012'::uuid else '00000000-0000-0000-0000-000000000001'::uuid end;
+    rev:=public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.m')::uuid,rev,k,target,false,'manual_override');
+  end loop;
+  perform set_config('test.r',rev::text,false);
+end $$;
+do $$ begin perform public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'review'); raise exception 'unconfirmed pair reviewed'; exception when invalid_parameter_value then null; end $$;
+select set_config('test.r',public.review_primary_program_pair(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,4,2,2)::text,false);
+select set_config('test.r',public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'review')::text,false);
+select set_config('test.r',public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'published')::text,false);
+select set_config('test.uid','00000000-0000-0000-0000-000000000003',false);
+select public.assert_true(jsonb_array_length(public.list_my_primary_program_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date)->'assignments')=2,'only own two published student parts');
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+select public.assert_true(jsonb_array_length(public.preview_primary_program_import(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.j')::uuid)->'diff')=2,'only changed student/assistant metadata diff');
+select set_config('test.r',public.apply_primary_program_import(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,current_setting('test.i')::uuid,current_setting('test.j')::uuid)::text,false);
+select set_config('test.uid','00000000-0000-0000-0000-000000000003',false);
+select public.assert_true(jsonb_array_length(public.list_my_primary_program_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date)->'assignments')=2,'previous publication retained during reimport');
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+select public.assert_true(exists(select 1 from jsonb_array_elements(public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.m')::uuid)->'slots') s where s->>'slot_key'='part:4:student' and s->>'member_id' is null and s->>'published_member_id'='00000000-0000-0000-0000-000000000003'),'changed metadata cleared only draft');
+do $$ begin perform public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'part:4:student','00000000-0000-0000-0000-000000000003',false,'manual_override'); raise exception 'old approval reused after changed role'; exception when invalid_parameter_value then null; end $$;
+-- Explicit workbook override: chairman talk links to the same weekly role,
+-- service overseer is a separately approved nonstudent presenter. Existing
+-- publication stays visible until revised program is reviewed and published.
+reset role;
+with candidate as (select current_setting('test.changed')::jsonb doc), chosen as (
+  select (ord-1)::text idx from candidate cross join lateral jsonb_array_elements(doc->'weeks') with ordinality w(v,ord)
+  where cong_private.program_day(v->'start')=current_setting('test.w')::date
+), patched as (
+  select jsonb_set(jsonb_set(jsonb_set(doc,'{sourceFingerprint}',to_jsonb(repeat('c',64))),
+    array['weeks',idx,'parts','3'],jsonb_build_object('number',4,'section','fieldMinistry','title','Making Disciples','durationMinutes',2,'kind','chairmanTalk','format','talk','references','[]'::jsonb,
+      'slots',cong_private.program_part_rules('chairmanTalk'))),
+    array['weeks',idx,'parts','4'],jsonb_build_object('number',5,'section','living','title','Service overseer topic','durationMinutes',15,'kind','serviceOverseerTalk','format','talk','references','[]'::jsonb,
+      'slots',cong_private.program_part_rules('serviceOverseerTalk'))) doc from candidate,chosen)
+select set_config('test.explicit',doc::text,false) from patched;
+select public.assert_true(cong_private.program_validate_import(current_setting('test.explicit')::jsonb) is not null,'explicit workbook overrides accepted');
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+select set_config('test.k',public.register_primary_program_import(current_setting('test.a')::uuid,'english-s38-2026-08-v2',current_setting('test.explicit')::jsonb)::text,false);
+select set_config('test.r',public.apply_primary_program_import(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,current_setting('test.j')::uuid,current_setting('test.k')::uuid)::text,false);
+select public.assert_true(exists(select 1 from jsonb_array_elements(public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.m')::uuid)->'slots') s
+  where s->>'slot_key'='part:4:chairman' and s#>>'{definition,linked_weekly_role}'='role:chairman' and s->>'member_id'='00000000-0000-0000-0000-000000000001'),'chairman talk follows actual weekly chair');
+do $$ begin perform public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'part:4:chairman','00000000-0000-0000-0000-000000000013',false,'manual_override'); raise exception 'independent chairman talk assignment'; exception when invalid_parameter_value then null; end $$;
+do $$ begin perform public.set_primary_program_eligibility(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'part:4:chairman',1,'00000000-0000-0000-0000-000000000013',0,true); raise exception 'independent chairman talk approval'; exception when invalid_parameter_value then null; end $$;
+do $$ begin perform public.set_primary_program_eligibility(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'part:5:presenter',2,'00000000-0000-0000-0000-000000000003',0,true); raise exception 'service overseer unqualified nonelder'; exception when invalid_parameter_value then null; end $$;
+select set_config('test.r',public.set_primary_program_eligibility(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'part:5:presenter',2,'00000000-0000-0000-0000-000000000001',0,true)::text,false);
+select set_config('test.r',public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'part:5:presenter','00000000-0000-0000-0000-000000000001',false,'manual_override')::text,false);
+select set_config('test.r',public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'review')::text,false);
+select set_config('test.r',public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'published')::text,false);
+select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
+select public.assert_true(exists(select 1 from jsonb_array_elements(public.list_my_primary_program_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date)->'assignments') s
+  where s->>'part_number'='4' and s->>'role'='chairman'),'linked chairman talk appears on own published program');
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+-- Weekend program and operational role share the same occurrence.
+select public.activate_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.e')::uuid,1);
+select public.set_primary_regular_conductor(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000001',0);
+select public.assert_true(jsonb_array_length(public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.e')::uuid)->'slots')=6,'six weekend roles');
+select set_config('test.r2','2',false);
+do $$ declare k text;rev integer:=2;
+begin
+  for k in select s->>'slot_key' from jsonb_array_elements(public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.e')::uuid)->'slots') s loop
+    rev:=public.set_primary_program_eligibility(current_setting('test.a')::uuid,current_setting('test.e')::uuid,rev,k,1,'00000000-0000-0000-0000-000000000001',0,true);
+  end loop;perform set_config('test.r2',rev::text,false);
+end $$;
+select set_config('test.r2',public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'role:chairman','00000000-0000-0000-0000-000000000001',false,'manual_override')::text,false);
+select public.assert_true(exists(select 1 from jsonb_array_elements(public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.e')::uuid)->'slots') s where s->>'slot_key'='role:opening_prayer' and s#>>'{suggestion,candidate}'='00000000-0000-0000-0000-000000000001' and s->>'member_id' is null),'suggestion derived without auto assignment');
+select set_config('test.r2',public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'role:opening_prayer','00000000-0000-0000-0000-000000000001',false,'accepted_suggestion',2)::text,false);
+select set_config('test.r2',public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'role:public_talk_speaker',null,true,'manual_override')::text,false);
+select public.assert_true(exists(select 1 from jsonb_array_elements(public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.e')::uuid)->'slots') s where s->>'slot_key'='role:public_talk_speaker' and s->>'warning'='visitor_verification_required'),'visitor placeholder blocks review');
+do $$ begin perform public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'review'); raise exception 'visitor published'; exception when invalid_parameter_value then null; end $$;
+select set_config('test.r2',public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'role:public_talk_speaker','00000000-0000-0000-0000-000000000001',false,'manual_override')::text,false);
+select set_config('test.r2',public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'role:closing_prayer','00000000-0000-0000-0000-000000000001',false,'accepted_suggestion',3)::text,false);
+select set_config('test.r2',public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'role:watchtower_reader','00000000-0000-0000-0000-000000000001',false,'manual_override')::text,false);
+select set_config('test.r2',public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'role:watchtower_conductor','00000000-0000-0000-0000-000000000001',false,'accepted_suggestion',1)::text,false);
+select public.set_primary_duty_eligibility(current_setting('test.a')::uuid,current_setting('test.t')::uuid,'00000000-0000-0000-0000-000000000001',0,true);
+select set_config('test.r2',public.assign_primary_duty(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,current_setting('test.t')::uuid,1,'00000000-0000-0000-0000-000000000001')::text,false);
+do $$ begin perform public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'review'); raise exception 'cross-track overlap reviewed'; exception when invalid_parameter_value then null;end $$;
+select set_config('test.r2',public.assign_primary_duty(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,current_setting('test.t')::uuid,1,'00000000-0000-0000-0000-000000000014')::text,false);
+select set_config('test.r2',public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'review')::text,false);
+select set_config('test.r2',public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'published')::text,false);
+select set_config('test.uid','00000000-0000-0000-0000-000000000014',false);
+select public.assert_true(jsonb_array_length(public.list_my_primary_duty_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date)->'assignments')=1,'combined publication duty projection');
+select public.assert_true(jsonb_array_length(public.list_my_primary_program_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date)->'assignments')=0,'no unrelated program data');
+reset role;
+-- Grantor revocation / reappointment does not revive student-helper authority.
+-- Use existing published weekend plan, edit exact draft, approve, revoke
+-- overseer between review/publication, reappoint same account, stale review fails.
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+select set_config('test.r2',public.set_primary_program_eligibility(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'role:opening_prayer',1,'00000000-0000-0000-0000-000000000012',0,true)::text,false);
+select set_config('test.r2',public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'role:opening_prayer','00000000-0000-0000-0000-000000000012',false,'manual_override')::text,false);
+select set_config('test.r2',public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'review')::text,false);
+select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
+select public.set_primary_program_authority(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000013','overseer',1,false);
+select public.set_primary_program_authority(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000013','overseer',2,true);
+select public.assert_true(not exists(select 1 from jsonb_array_elements(public.list_primary_planner_authority_history(current_setting('test.a')::uuid,0)) e where e->>'source'='program_eligibility'),'non-overseer Elder audit hides program participant eligibility');
+select public.assert_true(exists(select 1 from jsonb_array_elements(public.list_primary_planner_authority_history(current_setting('test.a')::uuid,0)) e
+  where e->>'source'='program_authorities' and e->>'capability'='student_helper' and e->>'old_active'='true' and e->>'new_active'='false'),'revocation trigger audit');
+select set_config('test.uid','00000000-0000-0000-0000-000000000002',false);
+do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'helper restored by overseer reappointment'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform 1 from cong_private.planner_authority_events; raise exception 'helper direct audit read'; exception when insufficient_privilege then null; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+do $$ begin perform public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'published'); raise exception 'stale review authority republished'; exception when invalid_parameter_value then null; end $$;
+select set_config('test.r2',public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'review')::text,false);
+select set_config('test.r2',public.transition_primary_combined_meeting(current_setting('test.a')::uuid,current_setting('test.e')::uuid,current_setting('test.r2')::integer,'published')::text,false);
+-- Prepare mixed duty/program writers with one shared expected revision.
+select set_config('test.race',public.generate_primary_duty_meeting(current_setting('test.a')::uuid,current_setting('test.w')::date+7,'weekend')::text,false);
+select public.activate_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.race')::uuid,1);
+select public.set_primary_program_eligibility(current_setting('test.a')::uuid,current_setting('test.race')::uuid,2,'role:chairman',1,'00000000-0000-0000-0000-000000000001',0,true);
+reset role;
+select public.assert_true((select revision=3 from cong_private.duty_occurrences where id=current_setting('test.race')::uuid),'mixed race starts at one revision');
