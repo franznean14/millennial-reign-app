@@ -1,0 +1,29 @@
+# Geographic territory assignment cycles (V2)
+
+Additive, unshipped migration for the verified-primary-congregation geographic territory feature. No automatic contact reassignment or inferred completion.
+
+## Rules
+- Every verified eligible member of the same primary congregation can view territories and their current holder(s). Guest, secondary, unauthenticated and unverified sessions cannot access another scope.
+- A territory is either available, assigned to one Field Service Group, or personally assigned to a set of 1–20 unique current verified non-guest publishers in that primary congregation. Group and personal cannot coexist.
+- The existing server manager check governs all writes and history (not a client role, group label or global role). A manager can explicitly return a finished territory to the available pool with its current revision. Holder self-service return/request is not included in this first stage.
+- A successful return retains the territory identity, geometry and name, clears the current assignment/time, records the return with the previous holder set, actor and server timestamp, and advances the revision.
+- Changes of holder sets start a new assignment cycle. Geometry/name edits retain the start timestamp. A transfer or expired eligibility masks that identity independently; the stored assignment stays in place and is marked for manager review, never automatically freed. If an identity becomes eligible again before the assignment is changed, it can reappear. No historical roster information is presented to ordinary members.
+
+## Native adapter
+Use authenticated RPCs with the verified expected primary congregation; validate account_id and congregation_id on each receipt. Never hydrate a different account/scope or render cached holder identities after a scope change.
+
+- `list_my_territories_v2(expected_congregation)` returns the same envelope keys as V1: account_id, congregation_id, can_manage, territories, assignment_options. Picker options are manager-only.
+- Individual territory: id, congregation_id, name, geographic_boundary, revision, assignment_started_at (nullable ISO timestamp), assignment: {mode, publishers, group_name, needs_review}. Publishers is an array of {member_id, label}; stable canonical ID order, unique/bounded. Mode is available, group or personal. Available has no members/group; personal may have fewer effective holders (even none) if needs_review; group_name may be null for a stale group. Render these as "Needs review", never as available. Show current eligible holder(s) to all. No raw departed IDs, prior holders or actor fields are returned.
+- `save_my_territory_v2(expected_congregation, territory_id, expected_revision, territory_name, geographic_boundary, assignment_member_ids, assignment_group_name)`: use UUID array (empty for group/available), nullable group name, revision 0 for create. Explicitly selected and validated manager options only. Assigned territory cannot be cleared through a V2 save: use Return or reassignment. Stale/hidden holder set requires manager review before editing to avoid unintended replacement.
+- `return_my_territory_v2(expected_congregation, territory_id, expected_revision)`: label "Completed • Return to pool", manager-only confirmation. Do not infer return from visits, tracking or last activity. Keep current display until verified mutation receipt, then reload.
+- `list_my_territory_history_v2(expected_congregation, territory_id, before_revision=null, page_size=25)`: manager-only, max 50. Envelope account_id, congregation_id, territory_id, revisions, next_before_revision. Each record contains revision, event, changed_at, actor (nullable {member_id,label}), assignment, previous_assignment (nullable for first revision). Cursor is exclusive, newest first. A full final page may yield an empty next page. Do not expose this history to ordinary members. Identities and group labels that no longer belong to the current verified primary congregation are masked even in this history output.
+- Events: created_available, assigned, reassigned, assignment_cleared (legacy clear, not proof of completion), returned, edited. No inferred historical return. Previous and new holder sets are preserved in private revision storage, with projected eligibility on reads.
+- CAS conflict SQLSTATE 40001: reload then let manager resolve; no blind retries. Ambiguous network receipt: reload exact territory/revision before offering action again. No offline mutation/retry queue.
+
+## Rollout gates
+1. Migration backfills prior singleton/group revision evidence without creating fake return events or overwriting existing revisions. If no original assignment evidence exists, start time is unknown. Apply only to verified correct project after backups, current-schema checks, staging test and migration ordering verification.
+2. Deploy V2 native adapter + explicit group/personal multi-select and manager Return/history UX; run authenticated permission matrix, transfer masking, concurrent edit/return, and same-account lifecycle tests.
+3. Before assigning multiple people in production, ensure supported active clients use V2. V1 list fails closed with `territory_client_upgrade_required` (0A000) whenever any territory in scope stores multiple holders, even if only one effective holder is still eligible. V1 writes cannot overwrite such a record. V1 supports legacy available, group and single-member entries only. Legacy clears are not recorded as completed.
+4. No production migration, rollout, account or contact modifications included with this local branch. Re-time migration if newer versions are already applied before eventual release; do not edit deployed migration history.
+
+Local test: `PG_BIN=/opt/homebrew/opt/postgresql@16/bin scripts/run-congregation-territory-db-test.sh`. The runner creates an isolated temporary database cluster and synthetic accounts, runs legacy and V2 cases and races return against reassignment.
