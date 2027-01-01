@@ -39,4 +39,6 @@ jobs:
             sudo apt-get install -y postgresql
           fi
           PG_BIN="$(pg_config --bindir)" scripts/run-congregation-setup-db-test.sh
+      - name: Profile insert scope and orphan compatibility tests
+        run: PG_BIN="$(pg_config --bindir)" scripts/run-profile-insert-scope-guard-db-test.sh
       - run: npm run build

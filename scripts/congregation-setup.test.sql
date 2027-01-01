@@ -65,6 +65,7 @@ create function public.assert_true(p boolean, label text) returns void language 
 begin if p is distinct from true then raise exception 'Assertion failed: %', label; end if; end $$;
 
 \ir ../supabase/migrations/20261221095135_verified_congregation_setup.sql
+\ir ../supabase/migrations/20270101131005_profile_insert_scope_guard.sql
 
 insert into auth.users (id,email,email_confirmed_at)
 select lpad(i::text,32,'0')::uuid, 'p'||i||'@example.test', now() from generate_series(1,7) i;
