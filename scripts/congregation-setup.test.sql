@@ -231,3 +231,65 @@ update public.congregations set address='Existing elder updated venue' where id=
 reset role;
 select public.assert_true((select address='Existing elder updated venue' from public.congregations where name='Manduriao'), 'legacy member meeting edit preserved');
 select public.assert_true(not exists (select 1 from public.congregations where name='Old web tab bypass'), 'stale direct create never succeeded');
+
+-- Stage 2A. No production UUID or data: an empty local owner registry must
+-- fail closed; seed the one synthetic owner only inside this disposable DB.
+\ir ../supabase/migrations/20270101110622_additional_congregation_setup.sql
+select public.assert_true((select count(*)=0 from cong_private.creation_owner), 'no implicit owner in synthetic environment');
+insert into cong_private.creation_owner(user_id) values ('00000000-0000-0000-0000-000000000001');
+insert into public.admin_users values ('00000000-0000-0000-0000-000000000003');
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000003',false);
+select set_config('test.jwt','{"aal":"aal2"}',false);
+do $$ begin
+  perform public.issue_additional_congregation_setup_grant('p2@example.test','Other admin bypass','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00');
+  raise exception 'Expected non-owner admin denial';
+exception when insufficient_privilege then null; end $$;
+do $$ begin
+  perform public.issue_congregation_setup_grant('p2@example.test','Other admin first bypass','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00');
+  raise exception 'Expected non-owner admin denial for first creation';
+exception when insufficient_privilege then null; end $$;
+
+select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
+select public.issue_additional_congregation_setup_grant('p2@example.test','Second verified unit','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00') as additional \gset
+select set_config('test.grant', :'additional',false);
+select set_config('test.uid','00000000-0000-0000-0000-000000000003',false);
+do $$ begin
+  perform public.accept_additional_congregation_setup_grant(current_setting('test.grant')::uuid);
+  raise exception 'Expected wrong-recipient denial';
+exception when others then if sqlerrm <> 'congregation_setup_unavailable' then raise; end if; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000002',false);
+select set_config('test.jwt','{"aal":"aal1"}',false);
+select public.assert_true((select count(*)=0 from public.list_my_additional_congregation_setup_grants()), 'enrolled recipient AAL1 cannot read additional permit');
+do $$ begin
+  perform public.accept_additional_congregation_setup_grant(current_setting('test.grant')::uuid);
+  raise exception 'Expected MFA denial';
+exception when insufficient_privilege then null; end $$;
+select set_config('test.jwt','{"aal":"aal2"}',false);
+select public.assert_true((select count(*)=1 from public.list_my_additional_congregation_setup_grants()), 'recipient sees one additional permission');
+select public.assert_true((select count(*)=0 from public.list_my_congregation_setup_grants()), 'additional permit not exposed to old first-creation reader');
+do $$ begin
+  perform public.accept_congregation_setup_grant(current_setting('test.grant')::uuid);
+  raise exception 'Expected first-unit route refused for additional permit';
+exception when others then if sqlerrm <> 'congregation_setup_unavailable' then raise; end if; end $$;
+select public.accept_additional_congregation_setup_grant(:'additional') as additional_id \gset
+select public.assert_true(public.accept_additional_congregation_setup_grant(:'additional')=:'additional_id','one-time additional redemption retry same receipt');
+select public.assert_true((select congregation_id=:'workspace' from public.profiles where id=auth.uid()),'primary congregation never changed');
+select public.assert_true((select count(*)=1 and min(congregation_name)='Second verified unit' from public.list_my_additional_congregations()),'additional membership isolated and visible via exact own RPC');
+select public.assert_true((select count(*)=0 from public.congregations where id=:'additional_id'),'ordinary workspace read stays denied before switching cutover');
+select public.assert_true(not public.can_manage_my_congregation_setup(:'additional_id'),'legacy active-workspace manager scope stays denied');
+reset role;
+select public.assert_true((select count(*)=1 from cong_private.additional_memberships where congregation_id=:'additional_id'),'one distinct additional membership');
+select public.assert_true((select privileges=array['Regular Pioneer'] from public.profiles where id='00000000-0000-0000-0000-000000000002'),'no role propagation');
+
+-- Owner can authorize their own exact verified unit without transferring
+-- themselves. Two concurrent accepts run from the shell after this fixture.
+begin;
+select set_config('app.allow_profile_congregation_update','1',true);
+update public.profiles set congregation_id='00000000-0000-0000-0000-000000000010' where id='00000000-0000-0000-0000-000000000001';
+commit;
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
+select set_config('test.jwt','{"aal":"aal2"}',false);
+select public.issue_additional_congregation_setup_grant('p1@example.test','Concurrent additional congregation','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00');
+reset role;
