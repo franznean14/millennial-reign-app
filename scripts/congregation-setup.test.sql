@@ -10,6 +10,7 @@ create function auth.jwt() returns jsonb language sql stable as $$
 $$;
 grant usage on schema auth to authenticated, anon;
 create table auth.users (id uuid primary key, email text unique, email_confirmed_at timestamptz, is_anonymous boolean default false);
+create table auth.mfa_factors (id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users, status text not null);
 create table public.admin_users (user_id uuid primary key references auth.users);
 create table public.profiles (
   id uuid primary key references auth.users, congregation_id uuid, group_name text,
@@ -26,6 +27,13 @@ create policy own_congregation on public.congregations for select to authenticat
   using (id = (select congregation_id from public.profiles where profiles.id = auth.uid()));
 grant select on public.profiles to authenticated;
 grant select,insert,update on public.congregations to authenticated;
+-- Representative pre-cutover permissions for an existing member: OLD insert
+-- was possible, normal own-unit update is independent of setup grants.
+create policy legacy_member_update on public.congregations for update to authenticated
+  using (auth.uid()='00000000-0000-0000-0000-000000000003' and id = (select congregation_id from public.profiles where profiles.id = auth.uid()))
+  with check (auth.uid()='00000000-0000-0000-0000-000000000003' and id = (select congregation_id from public.profiles where profiles.id = auth.uid()));
+create policy legacy_direct_create on public.congregations for insert to authenticated with check (true);
+
 create function public.assert_true(p boolean, label text) returns void language plpgsql as $$
 begin if p is distinct from true then raise exception 'Assertion failed: %', label; end if; end $$;
 
@@ -39,6 +47,13 @@ update public.profiles set group_name='old group', is_congregation_guest=true, p
 where id = '00000000-0000-0000-0000-000000000002';
 insert into public.congregations(id,name,address,midweek_day,midweek_start,weekend_day,weekend_start)
 values ('00000000-0000-0000-0000-000000000010','Manduriao','Fixture',3,'19:00',0,'10:00');
+
+-- Simulate the existing administrator and recipient enrolling MFA.
+insert into auth.mfa_factors(user_id,status) values
+ ('00000000-0000-0000-0000-000000000001','verified'),
+ ('00000000-0000-0000-0000-000000000002','verified');
+update public.profiles set congregation_id='00000000-0000-0000-0000-000000000010'
+where id='00000000-0000-0000-0000-000000000003';
 
 set role anon;
 do $$ begin
@@ -57,8 +72,25 @@ do $$ begin
   insert into public.congregations(name,midweek_day,midweek_start,weekend_day,weekend_start) values ('Bypass',3,'19:00',0,'10:00');
   raise exception 'Expected direct insert denied';
 exception when insufficient_privilege then null; end $$;
+-- Enrolled admin with no AAL2 may not issue or list.
+do $$ begin
+  perform public.issue_congregation_setup_grant('p2@example.test','Arevalo','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00');
+  raise exception 'Expected MFA requirement';
+exception when insufficient_privilege then null; end $$;
+do $$ begin
+  perform public.list_pending_congregation_setup_grants();
+  raise exception 'Expected MFA requirement for admin list';
+exception when insufficient_privilege then null; end $$;
+select set_config('test.jwt','{"aal":"aal2"}',false);
 select public.issue_congregation_setup_grant('p2@example.test','Arevalo','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00') as valid \gset
 select public.issue_congregation_setup_grant('p4@example.test','Revoked congregation','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00') as revoked \gset
+select set_config('test.grant', :'revoked', false);
+select set_config('test.jwt','{"aal":"aal1"}',false);
+do $$ begin
+  perform public.revoke_congregation_setup_grant(current_setting('test.grant')::uuid);
+  raise exception 'Expected MFA requirement for revoke';
+exception when insufficient_privilege then null; end $$;
+select set_config('test.jwt','{"aal":"aal2"}',false);
 select public.assert_true(public.revoke_congregation_setup_grant(:'revoked'), 'can revoke own pre-activation grant');
 select public.issue_congregation_setup_grant('p5@example.test','Expired congregation','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00') as expired \gset
 select public.issue_congregation_setup_grant('p6@example.test','Fault test','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00') as fault \gset
@@ -109,11 +141,24 @@ select public.assert_true((select redeemed_at is null from cong_private.setup_gr
 
 set role authenticated;
 select set_config('test.uid','00000000-0000-0000-0000-000000000002',false);
+select set_config('test.jwt','{"aal":"aal1"}',false);
+select public.assert_true((select count(*)=0 from public.list_my_congregation_setup_grants()), 'enrolled recipient must complete MFA');
+select set_config('test.grant', :'valid', false);
+do $$ begin
+  perform public.accept_congregation_setup_grant(current_setting('test.grant')::uuid);
+  raise exception 'Expected recipient MFA requirement';
+exception when insufficient_privilege then null; end $$;
+select set_config('test.jwt','{"aal":"aal2"}',false);
 select public.assert_true((select count(*)=1 from public.list_my_congregation_setup_grants()), 'only intended account sees correct grant');
 select public.accept_congregation_setup_grant(:'valid') as workspace \gset
 select public.assert_true(public.accept_congregation_setup_grant(:'valid') = :'workspace', 'retry returns same workspace');
 select public.assert_true(public.can_manage_my_congregation_setup(:'workspace'), 'creator manages only assigned new workspace');
 select public.assert_true((select count(*)=1 and min(name)='Arevalo' from public.congregations), 'new member cannot read Manduriao');
+select set_config('test.jwt','{"aal":"aal1"}',false);
+select public.assert_true(not public.can_manage_my_congregation_setup(:'workspace'), 'setup manager requires completed enrolled MFA');
+update public.congregations set address='MFA bypass' where id=:'workspace';
+select set_config('test.jwt','{"aal":"aal2"}',false);
+select public.assert_true((select address='Fixture' from public.congregations where id=:'workspace'), 'AAL1 did not change meeting details');
 update public.congregations set address='Updated venue' where id=:'workspace';
 update public.congregations set address='Must not write' where id='00000000-0000-0000-0000-000000000010';
 select set_config('test.workspace', :'workspace', false);
@@ -129,3 +174,18 @@ reset role;
 select public.assert_true((select address='Updated venue' from public.congregations where id=:'workspace'), 'can edit own verified workspace');
 select public.assert_true((select address='Fixture' from public.congregations where name='Manduriao'), 'Manduriao stayed unchanged');
 select public.assert_true((select congregation_id=:'workspace' and group_name is null and not is_congregation_guest and privileges=array['Regular Pioneer'] from public.profiles where id='00000000-0000-0000-0000-000000000002'), 'new membership has no old group, guest or elder rights');
+
+-- The pre-cutover web tab's original direct insert must fail; an existing
+-- congregation elder's legitimate edit still works under its old policy.
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000003',false);
+select set_config('test.jwt','{"aal":"aal1"}',false);
+do $$ begin
+  insert into public.congregations(name,midweek_day,midweek_start,weekend_day,weekend_start)
+  values ('Old web tab bypass',3,'19:00',0,'10:00');
+  raise exception 'Expected stale web tab direct insert denial';
+exception when insufficient_privilege then null; end $$;
+update public.congregations set address='Existing elder updated venue' where id='00000000-0000-0000-0000-000000000010';
+reset role;
+select public.assert_true((select address='Existing elder updated venue' from public.congregations where name='Manduriao'), 'legacy member meeting edit preserved');
+select public.assert_true(not exists (select 1 from public.congregations where name='Old web tab bypass'), 'stale direct create never succeeded');

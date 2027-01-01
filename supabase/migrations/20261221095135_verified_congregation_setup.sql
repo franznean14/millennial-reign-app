@@ -31,10 +31,23 @@ revoke all on cong_private.setup_grants from public, anon, authenticated;
 -- The old client insert has no verified unit, grant or atomic membership. Keep existing update policies.
 revoke insert on public.congregations from public, anon, authenticated;
 
-create function cong_private.can_issue_setup_grants()
+-- Match the existing signed-in MFA contract at the server boundary. An enrolled
+-- verified factor cannot be bypassed by a direct REST call using an AAL1 token.
+create function cong_private.setup_actor_verified()
 returns boolean language sql stable security definer set search_path = '' as $$
   select auth.uid() is not null
     and not coalesce((auth.jwt()->>'is_anonymous')::boolean, false)
+    and exists (select 1 from auth.users u where u.id = auth.uid()
+      and u.email_confirmed_at is not null and u.is_anonymous is not true)
+    and coalesce(auth.jwt()->>'aal', 'aal1') in ('aal1', 'aal2')
+    and (coalesce(auth.jwt()->>'aal', 'aal1') = 'aal2' or not exists (
+      select 1 from auth.mfa_factors f where f.user_id = auth.uid() and f.status = 'verified'
+    ))
+$$;
+
+create function cong_private.can_issue_setup_grants()
+returns boolean language sql stable security definer set search_path = '' as $$
+  select cong_private.setup_actor_verified()
     and exists (select 1 from public.admin_users where user_id = auth.uid())
 $$;
 
@@ -90,7 +103,7 @@ language sql stable security definer set search_path = '' as $$
   from cong_private.setup_grants g
   join public.admin_users a on g.issued_by = a.user_id
   join public.profiles p on g.recipient = p.id
-  where auth.uid() is not null and not coalesce((auth.jwt()->>'is_anonymous')::boolean, false)
+  where cong_private.setup_actor_verified()
     and g.recipient = auth.uid() and p.congregation_id is null
     and g.revoked_at is null and g.redeemed_at is null and g.expires_at > statement_timestamp()
   order by g.issued_at, g.id
@@ -124,7 +137,7 @@ create function cong_private.accept_setup_grant(grant_id uuid)
 returns uuid language plpgsql security definer set search_path = '' as $$
 declare actor uuid := auth.uid(); g cong_private.setup_grants; active_workspace uuid; current_privileges text[]; created_id uuid;
 begin
-  if actor is null or coalesce((auth.jwt()->>'is_anonymous')::boolean, false) then
+  if not coalesce(cong_private.setup_actor_verified(), false) then
     raise exception 'congregation_setup_forbidden' using errcode = '42501';
   end if;
 
@@ -172,8 +185,7 @@ end $$;
 -- A scoped setup manager can edit only their own newly provisioned congregation while still assigned to it.
 create function cong_private.is_setup_manager(workspace_id uuid)
 returns boolean language sql stable security definer set search_path = '' as $$
-  select auth.uid() is not null
-    and not coalesce((auth.jwt()->>'is_anonymous')::boolean, false)
+  select cong_private.setup_actor_verified()
     and exists (select 1 from cong_private.setup_grants g join public.profiles p on p.id = g.recipient
       where g.recipient = auth.uid() and g.congregation_id = workspace_id and p.congregation_id = workspace_id
         and g.redeemed_at is not null)
