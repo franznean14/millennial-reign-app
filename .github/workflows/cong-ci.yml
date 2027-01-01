@@ -39,4 +39,6 @@ jobs:
             sudo apt-get install -y postgresql
           fi
           PG_BIN="$(pg_config --bindir)" scripts/run-congregation-setup-db-test.sh
+      - name: Primary geographic territories database tests
+        run: PG_BIN="$(pg_config --bindir)" scripts/run-congregation-territory-db-test.sh
       - run: npm run build
