@@ -111,6 +111,14 @@ select set_config('test.b','00000000-0000-0000-0000-000000000020',false);
 select set_config('test.t','00000000-0000-0000-0000-000000000100',false);
 select set_config('test.w',(date_trunc('week',now() at time zone 'Asia/Manila')::date+7)::text,false);
 select set_config('test.jwt', jsonb_build_object('aal','aal2','iat',extract(epoch from now())::bigint,'exp',extract(epoch from now()+interval '1 hour')::bigint)::text,false);
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
+do $$ begin perform public.list_primary_program_authorities(current_setting('test.a')::uuid); raise exception 'disabled default authority read'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.set_primary_program_authority(current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000013','overseer',0,true); raise exception 'disabled default program write'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.list_my_primary_program_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date); raise exception 'disabled default program owner read'; exception when insufficient_privilege then null; end $$;
+reset role;
+insert into cong_private.planner_rollout(congregation_id,enabled) values(current_setting('test.a')::uuid,true);
+
 -- Synthetic document in the exact parser Codable shape; factual standard role
 -- labels only, no real workbook body or any real profile data.
 create function public.program_fixture(fingerprint text,changed_title text)
@@ -314,3 +322,16 @@ select public.activate_primary_program_plan(current_setting('test.a')::uuid,curr
 select public.set_primary_program_eligibility(current_setting('test.a')::uuid,current_setting('test.race')::uuid,2,'role:chairman',1,'00000000-0000-0000-0000-000000000001',0,true);
 reset role;
 select public.assert_true((select revision=3 from cong_private.duty_occurrences where id=current_setting('test.race')::uuid),'mixed race starts at one revision');
+
+-- Even an appointed Overseer and published recipient cannot access a paused scope.
+reset role;
+update cong_private.planner_rollout set enabled=false,changed_at=now() where congregation_id=current_setting('test.a')::uuid;
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+do $$ begin perform public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'disabled program planner read'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.set_primary_regular_conductor(current_setting('test.a')::uuid,null,0); raise exception 'disabled program write'; exception when insufficient_privilege then null; end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000014',false);
+do $$ begin perform public.list_my_primary_program_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date); raise exception 'disabled program owner read'; exception when insufficient_privilege then null; end $$;
+reset role;
+select public.assert_true((select count(*)>0 from cong_private.program_events where congregation_id=current_setting('test.a')::uuid),'disabling preserves program history');
+update cong_private.planner_rollout set enabled=true,changed_at=now() where congregation_id=current_setting('test.a')::uuid;

@@ -110,6 +110,16 @@ select set_config('test.t2','00000000-0000-0000-0000-000000000101',false);
 select set_config('test.w',(date_trunc('week',now() at time zone 'Asia/Manila')::date+7)::text,false);
 select set_config('test.jwt', jsonb_build_object('aal','aal2','iat',extract(epoch from now())::bigint,'exp',extract(epoch from now()+interval '1 hour')::bigint)::text,false);
 select set_config('test.goodjwt',current_setting('test.jwt'),false);
+-- Default off even for a genuine current verified AAL2 Elder; no implicit activation.
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
+do $$ begin perform public.list_primary_duty_admin(current_setting('test.a')::uuid); raise exception 'disabled default admin read'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.configure_primary_duty_timezone(current_setting('test.a')::uuid,'Asia/Manila'); raise exception 'disabled default write'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.list_my_primary_duty_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date); raise exception 'disabled default owner read'; exception when insufficient_privilege then null; end $$;
+do $$ begin insert into cong_private.planner_rollout values(current_setting('test.a')::uuid,true,now()); raise exception 'client activated planner'; exception when insufficient_privilege then null; end $$;
+reset role;
+insert into cong_private.planner_rollout(congregation_id,enabled) values(current_setting('test.a')::uuid,true);
+
 set role anon;
 do $$ begin perform public.list_my_primary_duty_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date); raise exception 'anon read'; exception when insufficient_privilege then null; end $$;
 reset role;
@@ -283,3 +293,14 @@ select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
 do $$ begin perform public.reconcile_primary_duty_meeting(current_setting('test.a')::uuid,current_setting('test.m')::uuid,20); raise exception 'past meeting reconciled'; exception when invalid_parameter_value then null; end $$;
 do $$ begin perform public.assign_primary_duty(current_setting('test.a')::uuid,current_setting('test.m')::uuid,20,current_setting('test.t')::uuid,1,'00000000-0000-0000-0000-000000000003'); raise exception 'past assignment edited'; exception when invalid_parameter_value then null; end $$;
 reset role;
+
+-- Existing published/assignment data is retained but hidden when release disables access.
+reset role;
+update cong_private.planner_rollout set enabled=false,changed_at=now() where congregation_id=current_setting('test.a')::uuid;
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
+do $$ begin perform public.list_primary_duty_meetings(current_setting('test.a')::uuid,current_setting('test.w')::date); raise exception 'disabled scoped admin read'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.list_my_primary_duty_assignments(current_setting('test.a')::uuid,current_setting('test.w')::date,current_setting('test.w')::date); raise exception 'disabled scoped owner read'; exception when insufficient_privilege then null; end $$;
+reset role;
+select public.assert_true((select count(*)>0 from cong_private.duty_occurrences where congregation_id=current_setting('test.a')::uuid),'disabling preserves occurrences');
+update cong_private.planner_rollout set enabled=true,changed_at=now() where congregation_id=current_setting('test.a')::uuid;

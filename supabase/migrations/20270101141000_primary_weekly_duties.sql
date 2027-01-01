@@ -1,6 +1,22 @@
 -- Local proposal: weekly operational duties; no live migration or role grants.
 -- No secondary scope, gender/qualification inference, automated assignee selection,
 -- public roster or workbook content. Every client operation is a scoped RPC.
+-- Release-controlled, per-primary-congregation rollout. Missing row means
+-- disabled; no client can create, read or toggle it. Disabling preserves all
+-- published/draft data and authority history; it only closes scoped RPC access.
+create table cong_private.planner_rollout (
+  congregation_id uuid primary key references public.congregations(id),
+  enabled boolean not null default false,
+  changed_at timestamptz not null default statement_timestamp()
+);
+alter table cong_private.planner_rollout enable row level security;
+revoke all on cong_private.planner_rollout from public,anon,authenticated;
+create function cong_private.planner_enabled(scope uuid)
+returns boolean language sql stable set search_path='' as $$
+  select exists(select 1 from cong_private.planner_rollout r where r.congregation_id=scope and r.enabled)
+$$;
+revoke all on function cong_private.planner_enabled(uuid) from public,anon,authenticated;
+
 create table cong_private.duty_settings (
   congregation_id uuid primary key references public.congregations(id),
   time_zone text not null
@@ -113,7 +129,7 @@ exception when others then return false;
 end $$;
 create function cong_private.duty_member(scope uuid, member uuid)
 returns boolean language sql stable set search_path='' as $$
-  select exists(select 1 from public.profiles p join auth.users u on u.id=p.id
+  select cong_private.planner_enabled(scope) and exists(select 1 from public.profiles p join auth.users u on u.id=p.id
     where p.id=member and p.congregation_id=scope and p.is_congregation_guest is false
       and u.email_confirmed_at is not null and u.is_anonymous is not true)
 $$;
@@ -144,6 +160,9 @@ begin
   end if;
   perform 1 from public.congregations c where c.id=scope for update;
   if not found then raise exception 'duty_forbidden' using errcode='42501'; end if;
+  -- Trusted release disable must serialize with an admitted mutation.
+  perform 1 from cong_private.planner_rollout r where r.congregation_id=scope and r.enabled for share;
+  if not found then raise exception 'duty_forbidden' using errcode='42501';end if;
   perform 1 from public.profiles p where p.id=auth.uid() for share;
   perform 1 from auth.users u where u.id=auth.uid() for share;
   perform 1 from auth.mfa_factors f where f.user_id=auth.uid() and f.status='verified' for share;

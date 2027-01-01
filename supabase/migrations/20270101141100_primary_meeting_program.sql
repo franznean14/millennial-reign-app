@@ -175,6 +175,8 @@ begin
     then raise exception 'program_forbidden' using errcode='42501';end if;
   perform 1 from public.congregations c where c.id=scope for update;
   if not found then raise exception 'program_forbidden' using errcode='42501';end if;
+  perform 1 from cong_private.planner_rollout r where r.congregation_id=scope and r.enabled for share;
+  if not found then raise exception 'program_forbidden' using errcode='42501';end if;
   -- Lock actor, granting Overseer/Elder and the latter's grantor; congregation
   -- serialization prevents concurrent delegation edits, current profile and
   -- MFA locks prevent transfer/role/factor changes during the mutation.

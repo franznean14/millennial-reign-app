@@ -52,3 +52,32 @@ Restacked onto main `f587a6a` (#24 territory assignment cycles). The two planner
 Planner token validation now additionally requires the authenticated role and exact live `auth.sessions.id/user_id` membership, with the session row locked during both duty and program writes. Disposable fixtures reject expired, revoked, missing, and wrong-subject sessions; verified AAL2 factor and token recency remain required for elevated operations. Neither token issuance nor these checks proves an interactive step-up in the app. Verify real provider session/AMR behavior and appointed authority before activation.
 
 This PR proposes an additive backend only. No real appointments, schedules, grants, migration deployment, or device installation performed. Review authenticated current-congregation access, actual bearer staging, app identity and role transitions, and exact migration history before rollout. After real assignments exist, preserve ledger and records on rollback; disable scoped planner access and forward-fix rather than dropping history.
+
+## Default-off primary congregation rollout
+
+Both duty and program RPCs (including published own-assignment projections) require an explicitly enabled `cong_private.planner_rollout` row for the exact primary congregation. An absent row or false value denies access even to a currently verified Elder. The gate is private RLS-protected storage with no anonymous/authenticated direct table grants or client setter. Planner mutations lock the enabled gate row as well as their existing congregation lock, so a trusted disable serializes with admitted writes. Disabling leaves assignments, publications, grants and history intact; existing membership/role revocation triggers continue to run even while disabled.
+
+Only after independent rollout authorization, signed-in app verification and an exact real congregation ID confirmed from authorized metadata, a trusted database release operator can activate the initial one-scope pilot in a transaction. Substitute the separately verified UUID; never infer it from an app display name:
+
+```sql
+begin;
+lock table cong_private.planner_rollout in share row exclusive mode;
+do $$
+declare pilot uuid := '<VERIFIED-PRIMARY-CONGREGATION-UUID>'::uuid;
+begin
+  perform 1 from public.congregations where id=pilot for update;
+  if not found then raise exception 'unknown verified pilot congregation'; end if;
+  if exists(select 1 from cong_private.planner_rollout r
+            where r.enabled and r.congregation_id<>pilot) then
+    raise exception 'another congregation is already enabled';
+  end if;
+  insert into cong_private.planner_rollout(congregation_id,enabled,changed_at)
+    values(pilot,true,clock_timestamp())
+    on conflict(congregation_id) do update
+      set enabled=excluded.enabled,changed_at=excluded.changed_at;
+end $$;
+select congregation_id,enabled from cong_private.planner_rollout where enabled;
+commit;
+```
+
+No activation command was run against a live database. The rollback control is an equally scoped trusted `update cong_private.planner_rollout set enabled=false, changed_at=clock_timestamp() where congregation_id=<verified UUID>` in a transaction; never delete or overwrite historical assignments. Both synthetic fixtures explicitly enable only scope A for existing functional tests; they assert initially disabled and later paused scope denies both owner reads and elevated reads/writes and preserves historical data.
