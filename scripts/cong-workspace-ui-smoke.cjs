@@ -21,16 +21,25 @@ if (p.has("dark")) document.documentElement.classList.add("dark");
 createRoot(document.getElementById("app")).render(viewer === "ministry"
   ? <div className="flex min-h-screen flex-col px-4"><MinistryLandingSection congregation="Sample congregation" canOpenBusiness={!p.has("noBwi")}
       onHouseToHouse={() => destination("House-to-house contacts")} onBusiness={() => destination("BWI establishments")} /></div>
-  : <div className="p-4"><CongregationSetup admin={viewer === "admin"} assigned={viewer === "admin"} /></div>);
+  : <div className="p-4"><CongregationSetup admin={viewer === "admin"} assigned={viewer === "admin" || viewer === "additional"} /></div>);
 `;
 const fakeSupabase = `
 const p = new URLSearchParams(location.search);
 const id = "01234567-89ab-cdef-0123-456789abcdef";
 window.fixtureCalls = [];
 let grant = null;
+let additionalAccepted = false;
 export function createSupabaseBrowserClient() { return { rpc: async (name, args) => {
   window.fixtureCalls.push({name,args});
   switch (name) {
+    case "list_my_additional_congregation_setup_grants":
+      return {data:p.get("viewer")==="additional"&&!additionalAccepted?[{id,congregation_name:"Second congregation",congregation_address:"Second meeting place",expires_at:"2027-01-02T00:00:00Z"}]:[],error:null};
+    case "list_my_additional_congregations":
+      return {data:additionalAccepted?[{id,congregation_name:"Second congregation",congregation_address:"Second meeting place"}]:[],error:null};
+    case "accept_additional_congregation_setup_grant":
+      additionalAccepted=true; return {data:id,error:null};
+    case "issue_additional_congregation_setup_grant":
+      grant = {id, congregation_name:args.unit_name, recipient_email:args.recipient_email, expires_at:"2027-01-02T00:00:00Z"}; return {data:id,error:null};
     case "list_pending_congregation_setup_grants":
       return {data: grant ? [grant] : [], error:null};
     case "issue_congregation_setup_grant":
@@ -100,6 +109,16 @@ export function createSupabaseBrowserClient() { return { rpc: async (name, args)
         await dlg.getByText("Permission revoked.",{exact:true}).waitFor();
         assert.equal(await dlg.getByRole("button",{name:"Revoke",exact:true}).count(),0);
 
+        await dlg.getByLabel("Permission type").selectOption("additional");
+        await dlg.getByLabel("Account email").fill("publisher@example.test");
+        await dlg.getByLabel("Verification reference").fill("Synthetic confirmed second unit");
+        await dlg.getByLabel("Name",{exact:true}).fill("Second congregation");
+        await dlg.getByLabel("Address",{exact:true}).fill("Second meeting place");
+        await dlg.getByRole("button",{name:"Issue setup permission"}).click();
+        await dlg.getByText(/Permission issued/).waitFor();
+        assert.equal(await page.evaluate(()=>window.fixtureCalls.filter(c=>c.name==="issue_additional_congregation_setup_grant").length),1);
+        await dlg.getByRole("button",{name:"Revoke",exact:true}).click();
+        await dlg.getByText("Permission revoked.",{exact:true}).waitFor();
         await page.goto(url+"/?viewer=recipient");
         await page.getByRole("heading",{name:"Finish congregation setup"}).waitFor();
         await page.getByRole("button",{name:"Create congregation"}).click();
@@ -107,12 +126,20 @@ export function createSupabaseBrowserClient() { return { rpc: async (name, args)
         assert.deepEqual(await page.evaluate(()=>window.fixtureCalls.at(-1)),{
           name:"accept_congregation_setup_grant",args:{grant_id:"01234567-89ab-cdef-0123-456789abcdef"}
         });
+        await page.goto(url+"/?viewer=additional");
+        await page.getByRole("heading",{name:"Create another congregation"}).waitFor();
+        await page.getByRole("button",{name:"Review creation"}).click();
+        await page.getByRole("dialog").getByRole("button",{name:"Confirm creation"}).click();
+        await page.getByRole("heading",{name:"Additional congregations"}).waitFor();
+        assert.equal(await page.getByText("New congregation created; your current membership stays unchanged.",{exact:true}).count(),1);
+        assert.equal(await page.evaluate(()=>window.fixtureCalls.filter(c=>c.name==="accept_additional_congregation_setup_grant").length),1);
+        assert.equal(await page.evaluate(()=>window.fixtureCalls.filter(c=>c.name==="accept_congregation_setup_grant").length),0);
         await page.goto(url+"/?viewer=uninvited");
         await page.waitForFunction(()=>window.fixtureCalls?.length===1);
         assert.equal(await page.getByRole("button",{name:/create congregation|setup permissions/i}).count(),0);
         assert.deepEqual(errors,[]);
         await page.close();
-        console.log(viewport.width + "px: ministry links, admin issue/revoke, recipient refusal and uninvited view pass");
+        console.log(viewport.width + "px: ministry, first/additional permit issuance and redemption UI, revocation and uninvited view pass");
       }
     } finally { await browser.close(); }
   } finally {server.close();}
