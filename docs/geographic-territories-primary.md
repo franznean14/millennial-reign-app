@@ -26,7 +26,12 @@ revision (positive integer), assignment (nullable display label),
 assignment_member_id (nullable UUID), assignment_group_name (nullable string).
 Each option has member_id (nullable UUID), group_name (nullable string),
 label (string). Non-managers return an empty options array. Assignment
-options represent verified current same-primary members or extant groups.
+options represent verified current same-primary members or extant group_name
+labels, not grants of authority. There is no separate authoritative legacy
+field-service-group table. Labels are normalized, bounded by Unicode codepoint
+count (250 for names, 120 for groups), and control/format-free. Malformed
+labels are omitted/resolved to unassigned instead of invalidating an unrelated
+manager's whole list.
 If an assignee departs, the current response masks that stale name/id;
 the revision and private history stay unchanged.
 

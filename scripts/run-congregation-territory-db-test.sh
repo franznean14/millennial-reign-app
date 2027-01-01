@@ -7,7 +7,7 @@ root=$(mktemp -d /tmp/cong-territory-db-test.XXXXXX)
 export PGHOST="$root" PGPORT=54814 PGUSER="$(id -un)" PGDATABASE=postgres
 cleanup() { "$PG_BIN/pg_ctl" -D "$root/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$root"; }
 trap cleanup EXIT INT TERM
-"$PG_BIN/initdb" -D "$root/data" -A trust -U "$PGUSER" --no-locale >/dev/null
+"$PG_BIN/initdb" -D "$root/data" -A trust -U "$PGUSER" --no-locale --encoding=UTF8 >/dev/null
 "$PG_BIN/pg_ctl" -D "$root/data" -l "$root/log" -o "-k $root -p $PGPORT -c listen_addresses=''" -w start >/dev/null
 "$PG_BIN/psql" -X -v ON_ERROR_STOP=1 -f scripts/congregation-territories.test.sql >"$root/results"
 call="set role authenticated; select set_config('test.uid','00000000-0000-0000-0000-000000000002',false); select public.save_my_territory('00000000-0000-0000-0000-000000000010','00000000-0000-0000-0000-000000000100',3,'Territory 1','[{\"latitude\":10.69,\"longitude\":122.55},{\"latitude\":10.70,\"longitude\":122.55},{\"latitude\":10.70,\"longitude\":122.56}]',null,null);"
