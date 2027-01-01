@@ -294,3 +294,42 @@ select set_config('test.uid','00000000-0000-0000-0000-000000000001',false);
 select set_config('test.jwt','{"aal":"aal2"}',false);
 select public.issue_additional_congregation_setup_grant('p1@example.test','Concurrent additional congregation','Fixture','Verified fixture',3::smallint,'19:00',0::smallint,'10:00');
 reset role;
+
+-- A guest conversion can preserve the primary pointer. It must still
+-- withdraw the *setup manager* capability, independently of any separately
+-- verified platform-admin or elder privileges under legacy policies.
+\ir ../supabase/migrations/20270101133800_setup_manager_non_guest.sql
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000002',false);
+select set_config('test.jwt','{"aal":"aal2"}',false);
+select public.assert_true(public.can_manage_my_congregation_setup(:'workspace'),'non-guest first creator retains scoped setup capability');
+update public.congregations set address='Setup manager active venue' where id=:'workspace';
+select public.assert_true((select address='Setup manager active venue' from public.congregations where id=:'workspace'),'active non-guest creator edits meeting venue');
+reset role;
+begin;
+select set_config('app.allow_profile_congregation_update','1',true);
+update public.profiles set is_congregation_guest=true where id='00000000-0000-0000-0000-000000000002';
+commit;
+set role authenticated;
+select public.assert_true(not public.can_manage_my_congregation_setup(:'workspace'),'guest with unchanged primary loses setup capability');
+update public.congregations set address='Guest must not edit' where id=:'workspace';
+select public.assert_true((select address='Setup manager active venue' from public.congregations where id=:'workspace'),'guest setup manager cannot edit meeting venue');
+reset role;
+begin;
+select set_config('app.allow_profile_congregation_update','1',true);
+update public.profiles set congregation_id='00000000-0000-0000-0000-000000000010',is_congregation_guest=false
+  where id='00000000-0000-0000-0000-000000000002';
+commit;
+set role authenticated;
+select public.assert_true(not public.can_manage_my_congregation_setup(:'workspace'),'transfer cannot retain setup authority in original unit');
+select public.assert_true(not public.can_manage_my_congregation_setup('00000000-0000-0000-0000-000000000010'),'transfer cannot inherit setup authority in unrelated unit');
+update public.congregations set address='Former setup manager must not edit' where id=:'workspace';
+reset role;
+select public.assert_true((select address='Setup manager active venue' from public.congregations where id=:'workspace'),'transferred setup manager cannot edit old venue');
+-- Restore the synthetic fixture's original membership. This scoped helper
+-- does not introduce historical revocation semantics (separate rollout gate).
+begin;
+select set_config('app.allow_profile_congregation_update','1',true);
+update public.profiles set congregation_id=:'workspace',is_congregation_guest=false
+  where id='00000000-0000-0000-0000-000000000002';
+commit;
