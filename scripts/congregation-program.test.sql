@@ -70,6 +70,7 @@ create policy "Profiles: Insert own" on public.profiles for insert with check(id
 grant insert on public.profiles to authenticated,anon;
 \ir ../supabase/migrations/20270101131005_profile_insert_scope_guard.sql
 \ir ../supabase/migrations/20270101131800_geographic_territories_primary.sql
+\ir ../supabase/migrations/20270101133800_setup_manager_non_guest.sql
 
 insert into auth.users(id,email,email_confirmed_at,is_anonymous)
 select lpad(i::text,32,'0')::uuid,'p'||i||'@example.test',case when i=8 then null else now() end,i=9
@@ -95,8 +96,8 @@ values ('00000000-0000-0000-0000-000000000030','00000000-0000-0000-0000-00000000
 insert into cong_private.additional_memberships(account_id,congregation_id,setup_grant_id)
 values ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000020','00000000-0000-0000-0000-000000000030');
 
-\ir ../supabase/migrations/20270101135000_primary_weekly_duties.sql
-\ir ../supabase/migrations/20270101135500_primary_meeting_program.sql
+\ir ../supabase/migrations/20270101141000_primary_weekly_duties.sql
+\ir ../supabase/migrations/20270101141100_primary_meeting_program.sql
 insert into auth.users(id,email,email_confirmed_at,is_anonymous)
 select lpad(i::text,32,'0')::uuid,'p'||i||'@example.test',now(),false from generate_series(12,15) i;
 insert into public.profiles(id,congregation_id,first_name,last_name,privileges)

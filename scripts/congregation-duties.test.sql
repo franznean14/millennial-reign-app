@@ -70,6 +70,7 @@ create policy "Profiles: Insert own" on public.profiles for insert with check(id
 grant insert on public.profiles to authenticated,anon;
 \ir ../supabase/migrations/20270101131005_profile_insert_scope_guard.sql
 \ir ../supabase/migrations/20270101131800_geographic_territories_primary.sql
+\ir ../supabase/migrations/20270101133800_setup_manager_non_guest.sql
 
 insert into auth.users(id,email,email_confirmed_at,is_anonymous)
 select lpad(i::text,32,'0')::uuid,'p'||i||'@example.test',case when i=8 then null else now() end,i=9
