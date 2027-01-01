@@ -8,6 +8,7 @@ import dynamic from "next/dynamic";
 import { toast } from "@/components/ui/sonner";
 import type { Congregation } from "@/lib/db/congregations";
 import type { ContactWithDetails, VisitWithUser } from "@/lib/db/business";
+import { CongregationSetup } from "@/components/congregation/CongregationSetup";
 import { CongregationView } from "@/components/views/CongregationView";
 
 const CongregationForm = dynamic(() => import("@/components/congregation/CongregationForm").then((m) => m.CongregationForm), {
@@ -46,8 +47,7 @@ export interface CongregationSectionProps {
   loadContactDetails: (contactId: string) => Promise<void>;
   modalOpen: boolean;
   setModalOpen: Dispatch<SetStateAction<boolean>>;
-  mode: "edit" | "create";
-  setMode: Dispatch<SetStateAction<"edit" | "create">>;
+  setupManager: boolean;
   busy: boolean;
   setBusy: Dispatch<SetStateAction<boolean>>;
   initial: Congregation;
@@ -75,23 +75,13 @@ export function CongregationSection({
   loadContactDetails,
   modalOpen,
   setModalOpen,
-  mode,
-  setMode,
+  setupManager,
   busy,
   setBusy,
   initial,
   setCong,
   saveCongregation
 }: CongregationSectionProps) {
-  if (!profileCongregationId && !cong?.id && !admin) {
-    return (
-      <div className="rounded-md border p-4">
-        <div className="text-base font-medium">No congregation assigned</div>
-        <div className="mt-1 text-sm opacity-70">Ask an Elder in your congregation to add you.</div>
-      </div>
-    );
-  }
-
   return (
     <>
       {portaledControls}
@@ -102,12 +92,12 @@ export function CongregationSection({
           studyBibleDarkClasses.page
         )}
       >
+        <CongregationSetup key={userId} admin={admin} assigned={Boolean(profileCongregationId || cong?.id)} />
         {cong?.id ? (
           <CongregationView
             data={cong}
             onEdit={() => {
               if (!canEdit) return toast.error("You don't have permission to edit");
-              setMode("edit");
               setModalOpen(true);
             }}
             canEdit={canEdit}
@@ -129,7 +119,7 @@ export function CongregationSection({
           <section className="rounded-md border p-4 space-y-2">
             <div className="text-base font-medium">No congregation yet</div>
             <div className="text-sm opacity-70">
-              {admin ? "The congregation form will open automatically when you visit this page." : "Ask an admin to create your congregation."}
+              Open a setup permission above if you have one, or ask your congregation’s administrator.
             </div>
           </section>
         )}
@@ -139,13 +129,12 @@ export function CongregationSection({
         <FormModal
           open={modalOpen}
           onOpenChange={setModalOpen}
-          title={mode === "edit" ? "Edit Congregation" : "Create Congregation"}
-          description={
-            mode === "edit" ? "Update meeting times and details for your congregation." : "Only admins can create a new congregation."
-          }
+          title="Edit congregation"
+          description="Update meeting times and details for your congregation."
         >
           <CongregationForm
             initial={initial}
+            lockName={setupManager}
             canEdit={canEdit}
             busy={busy}
             onSubmit={async (payload) => {

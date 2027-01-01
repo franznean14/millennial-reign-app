@@ -31,5 +31,12 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: node --test scripts/offline-sync.test.cjs scripts/map-viewport.test.cjs scripts/app-theme.test.cjs scripts/elder-permission-refresh.test.mjs
+      - run: node --test scripts/cong-ministry-navigation.test.cjs scripts/offline-sync.test.cjs scripts/map-viewport.test.cjs scripts/app-theme.test.cjs scripts/elder-permission-refresh.test.mjs
+      - name: Verified congregation setup database tests
+        run: |
+          if ! command -v pg_config >/dev/null || [ ! -x "$(pg_config --bindir)/initdb" ]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql
+          fi
+          PG_BIN="$(pg_config --bindir)" scripts/run-congregation-setup-db-test.sh
       - run: npm run build
