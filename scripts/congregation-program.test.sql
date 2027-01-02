@@ -103,6 +103,7 @@ values ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 \ir ../supabase/migrations/20270101163300_automatic_program_week.sql
 \ir ../supabase/migrations/20270101164231_recurring_meeting_schedule.sql
 \ir ../supabase/migrations/20270101175115_read_saved_workbook_metadata.sql
+\ir ../supabase/migrations/20270102154445_meeting_program_part_editor.sql
 insert into auth.users(id,email,email_confirmed_at,is_anonymous)
 select lpad(i::text,32,'0')::uuid,'p'||i||'@example.test',now(),false from generate_series(12,15) i;
 insert into public.profiles(id,congregation_id,first_name,last_name,privileges)
@@ -558,5 +559,42 @@ do $$ begin perform public.save_primary_recurring_schedule(current_setting('test
 select set_config('test.schedule.nozone',public.list_primary_recurring_schedule(current_setting('test.a')::uuid)::text,false);
 select public.assert_true(public.save_primary_recurring_schedule(current_setting('test.a')::uuid,current_setting('test.schedule.nozone')::jsonb->>'revision',4,time '18:30',6,time '14:30',120,'Asia/Manila')->>'timezone'='Asia/Manila','explicit first zone saved along with schedule');
 do $$ begin perform cong_private.primary_recurring_schedule_snapshot(current_setting('test.a')::uuid); raise exception 'private projection exposed'; exception when insufficient_privilege then null; end $$;
+reset role;
+rollback;
+
+-- Manual part editor: no production rows, preserve stable slots and role gates.
+begin;
+set role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000013',false);
+select set_config('test.editor.week',(date_trunc('week',now() at time zone 'Asia/Manila')::date+42)::text,false);
+select public.ensure_primary_program_week(current_setting('test.a')::uuid,current_setting('test.editor.week')::date);
+reset role;
+select set_config('test.editor.mid',(select id::text from cong_private.duty_occurrences where congregation_id=current_setting('test.a')::uuid and week_start=current_setting('test.editor.week')::date and meeting_type='midweek'),false);
+select set_config('test.editor.end',(select id::text from cong_private.duty_occurrences where congregation_id=current_setting('test.a')::uuid and week_start=current_setting('test.editor.week')::date and meeting_type='weekend'),false);
+set role authenticated;
+select public.assert_true(public.edit_primary_program_parts(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,2,'add','living',null,'Custom announcement','presenter',5,null,'00000000-0000-0000-0000-00000000e001')=3,'add custom part');
+select public.assert_true(public.edit_primary_program_parts(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,2,'add','living',null,'Custom announcement','presenter',5,null,'00000000-0000-0000-0000-00000000e001')=3,'same request returns exact receipt');
+do $$ begin perform public.edit_primary_program_parts(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,2,'add','living',null,'Different request','presenter',5,null,'00000000-0000-0000-0000-00000000e001');raise exception 'mismatched receipt accepted';exception when serialization_failure then null;end $$;
+select public.assert_true(public.edit_primary_program_parts(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,3,'add','living',null,'Second part','presenter',5)=4,'second custom part');
+select public.assert_true(public.set_primary_program_eligibility(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,4,'part:1000:presenter',1,'00000000-0000-0000-0000-000000000001',0,true)=5,'approve presenter');
+select public.assert_true(public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,5,'part:1000:presenter','00000000-0000-0000-0000-000000000001',false,'manual_override')=6,'assign custom presenter');
+select public.assert_true(public.edit_primary_program_parts(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,6,'rename',null,1000,'Renamed announcement')=7,'name only edit');
+select public.assert_true(public.edit_primary_program_parts(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,7,'reorder','living',null,null,null,null,array[1001,1000])=8,'reorder exact section');
+select public.assert_true(public.edit_primary_program_parts(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,8,'reorder','living',null,null,null,null,array[1001,1000])=8,'reorder idempotent');
+do $$ begin perform public.edit_primary_program_parts(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,7,'rename',null,1000,'Stale');raise exception 'stale edit accepted';exception when serialization_failure then null;end $$;
+do $$ begin perform public.edit_primary_program_parts(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,8,'reorder','living',null,null,null,null,array[1000,1000]);raise exception 'duplicate order accepted';exception when invalid_parameter_value then null;end $$;
+do $$ begin perform public.edit_primary_program_parts(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,8,'add','living',null,'Bad role','student',5);raise exception 'invalid role accepted';exception when invalid_parameter_value then null;end $$;
+select public.assert_true(public.edit_primary_program_parts(current_setting('test.a')::uuid,current_setting('test.editor.end')::uuid,2,'add','watchtower',null,'Weekend custom','presenter',5)=3,'weekend custom');
+select public.assert_true(public.apply_primary_program_import(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,8,null,current_setting('test.i')::uuid)=9,'workbook import with custom parts');
+
+reset role;
+select public.assert_true((select definition->>'title'='Renamed announcement' and definition->>'displayOrder'='2' and definition_revision=1 and member_id='00000000-0000-0000-0000-000000000001'::uuid and published_definition is null from cong_private.program_slots where congregation_id=current_setting('test.a')::uuid and occurrence_id=current_setting('test.editor.mid')::uuid and slot_key='part:1000:presenter'),'stable identity and no publication');
+set role authenticated;
+do $$ begin perform public.edit_primary_program_parts(current_setting('test.b')::uuid,current_setting('test.editor.mid')::uuid,8,'rename',null,1000,'Cross-scope');raise exception 'cross scope accepted';exception when insufficient_privilege then null;end $$;
+select set_config('test.uid','00000000-0000-0000-0000-000000000004',false);
+do $$ begin perform public.edit_primary_program_parts(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,8,'rename',null,1000,'Guest change');raise exception 'guest accepted';exception when insufficient_privilege then null;end $$;
+reset role;
+set role anon;
+do $$ begin perform public.edit_primary_program_parts(current_setting('test.a')::uuid,current_setting('test.editor.mid')::uuid,8,'rename',null,1000,'Anonymous change');raise exception 'anon accepted';exception when insufficient_privilege then null;end $$;
 reset role;
 rollback;
