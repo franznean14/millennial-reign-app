@@ -104,6 +104,7 @@ values ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-00000000
 \ir ../supabase/migrations/20270101164231_recurring_meeting_schedule.sql
 \ir ../supabase/migrations/20270101175115_read_saved_workbook_metadata.sql
 \ir ../supabase/migrations/20270102154445_meeting_program_part_editor.sql
+\ir ../supabase/migrations/20270102163913_read_primary_planner_window.sql
 insert into auth.users(id,email,email_confirmed_at,is_anonymous)
 select lpad(i::text,32,'0')::uuid,'p'||i||'@example.test',now(),false from generate_series(12,15) i;
 insert into public.profiles(id,congregation_id,first_name,last_name,privileges)
@@ -216,7 +217,21 @@ begin
   end loop;
   perform set_config('test.r',rev::text,false);
 end $$;
+select set_config('test.window', public.read_primary_planner_window(current_setting('test.a')::uuid,array[current_setting('test.w')::date,current_setting('test.w')::date+7])::text,false);
+select public.assert_true(jsonb_array_length(current_setting('test.window')::jsonb)=2,'window returns both exact weeks');
+select public.assert_true(current_setting('test.window')::jsonb->0->'week'=public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date),'window preserves verified week');
+select public.assert_true(current_setting('test.window')::jsonb->0->'programs'->0->'program'=public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.m')::uuid),'window preserves full authorized program');
+select public.assert_true(jsonb_array_length(current_setting('test.window')::jsonb->0->'programs'->0->'eligible')>0,'window caches scoped eligible role candidates');
+select public.assert_true(current_setting('test.window')::jsonb->0->'duties'=public.list_primary_duty_meetings(current_setting('test.a')::uuid,current_setting('test.w')::date),'window preserves scoped duties');
+select public.assert_true(not has_function_privilege('anon','public.read_primary_planner_window(uuid,date[])','EXECUTE'),'no public or anon window');
+do $$ begin perform public.read_primary_planner_window(current_setting('test.b')::uuid,array[current_setting('test.w')::date]); raise exception 'foreign window admitted'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.read_primary_planner_window(current_setting('test.a')::uuid,array[current_setting('test.w')::date,current_setting('test.w')::date]); raise exception 'duplicate week accepted'; exception when invalid_parameter_value then null; end $$;
+do $$ begin perform public.read_primary_planner_window(current_setting('test.a')::uuid,array[current_setting('test.w')::date+1]); raise exception 'non Monday accepted'; exception when invalid_parameter_value then null; end $$;
 select set_config('test.uid','00000000-0000-0000-0000-000000000002',false);
+select set_config('test.helper_window',public.read_primary_planner_window(current_setting('test.a')::uuid,array[current_setting('test.w')::date])::text,false);
+select public.assert_true(current_setting('test.helper_window')::jsonb->0->'duties'='null'::jsonb AND jsonb_array_length(current_setting('test.helper_window')::jsonb->0->'duty_names')=0,'helper no operational duties');
+select public.assert_true(jsonb_array_length(current_setting('test.helper_window')::jsonb->0->'programs'->0->'program'->'slots')=3,'helper only allowed student program roles');
+select public.assert_true(NOT EXISTS(select 1 from jsonb_array_elements(current_setting('test.helper_window')::jsonb->0->'programs'->0->'eligible') x where x->>'slot_key' not in ('part:3:student','part:4:student','part:4:assistant')),'helper only exact allowed eligibility');
 select public.assert_true(jsonb_array_length(public.list_primary_program_plan(current_setting('test.a')::uuid,current_setting('test.m')::uuid)->'slots')=3,'student helper sees only three student/assistant roles');
 select public.assert_true(jsonb_array_length(public.list_primary_program_week(current_setting('test.a')::uuid,current_setting('test.w')::date)->'meetings')=1,'student helper discovers only activated program meeting');
 do $$ begin perform public.assign_primary_program_slot(current_setting('test.a')::uuid,current_setting('test.m')::uuid,current_setting('test.r')::integer,'part:1:presenter','00000000-0000-0000-0000-000000000001',false,'manual_override'); raise exception 'helper nonstudent assigned'; exception when insufficient_privilege then null; end $$;
