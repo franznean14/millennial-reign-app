@@ -98,8 +98,10 @@ BEGIN
     ELSIF p_base IS NOT NULL THEN
       UPDATE public.householders SET name=btrim(p_next->>'name'),note=nullif(p_next->>'note',''),statuses=new_statuses::public.householder_status_t[] WHERE id=p_record_id;
     ELSE
+      -- OG BWI contacts are shared, not personal-territory assignments.
+      -- Actor remains in the immutable receipt, not the publisher_id.
       INSERT INTO public.householders(id,congregation_id,establishment_id,publisher_id,name,note,statuses)
-        VALUES(p_record_id,p_workspace,p_establishment,actor,btrim(p_next->>'name'),nullif(p_next->>'note',''),new_statuses::public.householder_status_t[]);
+        VALUES(p_record_id,p_workspace,p_establishment,NULL,btrim(p_next->>'name'),nullif(p_next->>'note',''),new_statuses::public.householder_status_t[]);
     END IF;
   ELSIF p_kind='visit' THEN
     IF jsonb_typeof(p_next->'note')<>'string' OR length(p_next->>'note')>4000 OR jsonb_typeof(p_next->'visit_date')<>'string' OR (p_next->>'visit_date') !~ '^\d{4}-\d{2}-\d{2}$' THEN

@@ -73,7 +73,7 @@ SELECT public.assert_error(format('SELECT public.apply_bwi_row_action(%L,%L,gen_
 SELECT public.assert_error(format('SELECT public.apply_bwi_row_action(%L,%L,gen_random_uuid(),gen_random_uuid(),%L,NULL,NULL,%L)',:'ws','contact',:'est','{"name":"No reassignment","note":"","statuses":["interested"],"publisher_id":"00000000-0000-0000-0000-000000000002"}'),'22023','ownership smuggling denied');
 RESET ROLE;
 SELECT public.assert_true((SELECT name='New Name' AND publisher_id=:'actor' AND lat=1 AND lng=2 FROM public.business_establishments WHERE id=:'est'),'metadata retained');
-SELECT public.assert_true((SELECT name='Renamed Contact' AND congregation_id=:'ws' AND establishment_id=:'est' AND publisher_id=:'actor' FROM public.householders WHERE id=:'contact'),'contact linked');
+SELECT public.assert_true((SELECT name='Renamed Contact' AND congregation_id=:'ws' AND establishment_id=:'est' AND publisher_id IS NULL FROM public.householders WHERE id=:'contact'),'contact linked');
 SELECT public.assert_true((SELECT establishment_id=:'est' AND householder_id=:'contact' AND publisher_id=:'actor' AND partner_id IS NULL FROM public.calls WHERE id=:'call'),'call linked');
 SELECT public.assert_true((SELECT establishment_id=:'est' AND householder_id IS NULL AND publisher_id=:'actor' AND call_id IS NULL FROM public.call_todos WHERE id=:'todo'),'todo linked');
 SELECT public.assert_true((SELECT count(*)=5 FROM cong_bwi_private.receipts),'unique receipts');
