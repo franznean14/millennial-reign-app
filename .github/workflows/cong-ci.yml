@@ -53,4 +53,6 @@ jobs:
         run: PG_BIN="$(pg_config --bindir)" scripts/run-congregation-program-db-test.sh
       - name: Shared SMPW booking and concurrent capacity tests
         run: PG_BIN="$(pg_config --bindir)" scripts/run-smpw-shared-booking-db-test.sh
+      - name: SMPW explicit location administration tests
+        run: PG_BIN="$(pg_config --bindir)" scripts/run-smpw-location-admin-db-test.sh
       - run: npm run build
