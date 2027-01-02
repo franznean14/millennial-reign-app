@@ -57,4 +57,6 @@ jobs:
         run: PG_BIN="$(pg_config --bindir)" scripts/run-smpw-location-admin-db-test.sh
       - name: SMPW overseer cross-congregation access tests
         run: PG_BIN="$(pg_config --bindir)" scripts/run-smpw-overseer-access-db-test.sh
+      - name: SMPW own booking cancellation integration
+        run: PG_BIN="$(pg_config --bindir)" sh scripts/run-smpw-own-cancellation-db-test.sh
       - run: npm run build
