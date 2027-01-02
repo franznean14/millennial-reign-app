@@ -179,6 +179,10 @@ begin
   if o.meeting_type<>'midweek' or not exists(select 1 from cong_private.program_import_slots(scope,importer,o.week_start))
     then raise exception 'program_import_invalid' using errcode='22023';end if;
   if previous is not distinct from importer then return want_revision;end if;
+  if (select count(*) from cong_private.program_slots s where s.congregation_id=scope and s.occurrence_id=meeting)
+     +(select count(*) from cong_private.program_import_slots(scope,importer,o.week_start) incoming_slot where not exists(
+        select 1 from cong_private.program_slots s where s.congregation_id=scope and s.occurrence_id=meeting and s.slot_key=incoming_slot.slot_key))>64
+    then raise exception 'program_limit' using errcode='54000';end if;
   for oldrow in select s.* from cong_private.program_slots s where s.congregation_id=scope and s.occurrence_id=meeting
     and s.slot_key like 'part:%' and s.draft_active and coalesce(s.definition->>'editorCustom','false')<>'true' and not exists(select 1 from cong_private.program_import_slots(scope,importer,o.week_start) c where c.slot_key=s.slot_key)
   loop
