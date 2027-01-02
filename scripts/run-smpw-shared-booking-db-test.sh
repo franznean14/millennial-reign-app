@@ -48,6 +48,21 @@ assert len(a['slots'])==3
 PY
 claim "$winner" "$scope" "$slot2" 2 00000000-0000-0000-0000-000000000214 | tail -1 | grep -q '"status": "conflict"'
 claim "$winner" "$scope" "$slot3" 2 00000000-0000-0000-0000-000000000215 | tail -1 | grep -q '"status": "confirmed"'
+# A separate large site shares the fourth volunteer seat across congregations.
+LARGE=00000000-0000-0000-0000-000000000204
+"$PG_BIN/psql" -Xq -v ON_ERROR_STOP=1 -c "insert into cong_private.smpw_locations(programme_id,id,name,enabled,keyman_count,volunteer_count) values('$P','$LARGE','Large capacity race',true,2,4);" >/dev/null
+large=$("$PG_BIN/psql" -XqAt -v ON_ERROR_STOP=1 -c "set role authenticated;select set_config('test.uid','00000000-0000-0000-0000-000000000012',false);select set_config('test.jwt',jsonb_build_object('aal','aal1','iat',extract(epoch from now())::bigint,'exp',extract(epoch from now()+interval '1 hour')::bigint)::text,false);select public.publish_smpw_slots('$P','$A',jsonb_build_array(jsonb_build_object('location_id','$LARGE','local_day','$day','start_hour',14)))->'slot_ids'->>0;" | tail -1)
+claim "$U" "$A" "$large" 6 00000000-0000-0000-0000-000000000220 >"$root/large-a" & pa=$!
+claim "$V" "$B" "$large" 6 00000000-0000-0000-0000-000000000221 >"$root/large-b" & pb=$!
+wait "$pa"; wait "$pb"
+cat "$root/large-a" "$root/large-b" | grep '"status":' > "$root/large-receipts"
+python3 - "$root/large-receipts" <<'PY2'
+import json,sys
+receipts=[json.loads(line) for line in open(sys.argv[1])]
+assert sorted(r["status"] for r in receipts)==["confirmed","full"]
+assert all(r["seat"]==6 for r in receipts)
+PY2
+"$PG_BIN/psql" -Xq -v ON_ERROR_STOP=1 -c "select public.assert_true((select count(*)=1 from cong_private.smpw_bookings where slot_id='$large' and seat=6),'one winner in large site race');delete from cong_private.smpw_receipts where slot_id='$large';delete from cong_private.smpw_bookings where slot_id='$large';delete from cong_private.smpw_slots where id='$large';delete from cong_private.smpw_locations where id='$LARGE';" >/dev/null
 # Mismatched retry cannot create an additional booking.
 if claim "$winner" "$scope" "$slot2" 2 "$req" >"$root/mismatch" 2>&1; then exit 1; fi
 grep -q smpw_request_mismatch "$root/mismatch"

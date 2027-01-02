@@ -1,5 +1,5 @@
 -- Candidate only. No initial programme, grants, users or production activation.
--- One shared location/date/interval and three seats per programme. Primary
+-- One shared location/date/interval with location-configured role capacity. Primary
 -- congregation scope is deliberately conservative until other roles are agreed.
 create table cong_private.smpw_programmes (
   id uuid primary key default gen_random_uuid(),
@@ -27,6 +27,8 @@ create table cong_private.smpw_locations (
   id uuid not null default gen_random_uuid(),
   name text not null check(length(btrim(name)) between 1 and 120),
   enabled boolean not null default false,
+  keyman_count smallint not null default 1 check(keyman_count between 1 and 2),
+  volunteer_count smallint not null default 2 check(volunteer_count between 1 and 4),
   primary key(programme_id,id)
 );
 create table cong_private.smpw_slots (
@@ -37,6 +39,8 @@ create table cong_private.smpw_slots (
   start_hour smallint not null check(start_hour between 6 and 18 and start_hour%2=0),
   starts_at timestamptz not null,
   ends_at timestamptz not null,
+  keyman_count smallint not null check(keyman_count between 1 and 2),
+  volunteer_count smallint not null check(volunteer_count between 1 and 4),
   published_by uuid not null,
   created_at timestamptz not null default statement_timestamp(),
   primary key(programme_id,id),
@@ -50,7 +54,7 @@ create table cong_private.smpw_bookings (
   programme_id uuid not null,
   id uuid not null default gen_random_uuid(),
   slot_id uuid not null,
-  seat smallint not null check(seat between 1 and 3),
+  seat smallint not null check(seat between 1 and 6),
   account_id uuid not null references auth.users(id) on delete cascade,
   congregation_id uuid not null references public.congregations(id),
   confirmed_at timestamptz not null default statement_timestamp(),
@@ -66,7 +70,7 @@ create table cong_private.smpw_receipts (
   request_id uuid not null,
   congregation_id uuid not null,
   slot_id uuid not null,
-  seat smallint not null check(seat between 1 and 3),
+  seat smallint not null check(seat between 1 and 6),
   result jsonb not null,
   primary key(programme_id,account_id,request_id)
 );
@@ -113,7 +117,7 @@ end $$;
 
 create function cong_private.smpw_publish(p uuid,c uuid,slots jsonb)
 returns jsonb language plpgsql security definer set search_path='' as $$
-declare s record; t timestamptz; result jsonb:='[]'::jsonb; sid uuid;
+declare s record; t timestamptz; result jsonb:='[]'::jsonb; sid uuid; keys smallint; vols smallint;
 begin
  perform cong_private.smpw_lock(p,c,true);
  if not exists(select 1 from cong_private.smpw_grants a where a.programme_id=p and a.congregation_id=c and a.account_id=auth.uid() and a.may_publish)
@@ -125,12 +129,12 @@ begin
    or s.local_day>(clock_timestamp() at time zone 'Asia/Manila')::date+366 then
    raise exception 'smpw_invalid_slot' using errcode='22023';
   end if;
-  perform 1 from cong_private.smpw_locations l where l.programme_id=p and l.id=s.location_id and l.enabled for share;
+  select l.keyman_count,l.volunteer_count into keys,vols from cong_private.smpw_locations l where l.programme_id=p and l.id=s.location_id and l.enabled for share;
   if not found then raise exception 'smpw_invalid_slot' using errcode='22023'; end if;
   t:=(s.local_day+make_time(s.start_hour,0,0)) at time zone 'Asia/Manila';
   if t<=clock_timestamp() then raise exception 'smpw_invalid_slot' using errcode='22023'; end if;
-  insert into cong_private.smpw_slots(programme_id,location_id,local_day,start_hour,starts_at,ends_at,published_by)
-  values(p,s.location_id,s.local_day,s.start_hour,t,t+interval '2 hours',auth.uid())
+  insert into cong_private.smpw_slots(programme_id,location_id,local_day,start_hour,starts_at,ends_at,keyman_count,volunteer_count,published_by)
+  values(p,s.location_id,s.local_day,s.start_hour,t,t+interval '2 hours',keys,vols,auth.uid())
   on conflict(programme_id,location_id,local_day,start_hour) do nothing;
   select id into strict sid from cong_private.smpw_slots where programme_id=p and location_id=s.location_id and local_day=s.local_day and start_hour=s.start_hour;
   if not result @> jsonb_build_array(sid) then result:=result||jsonb_build_array(sid); end if;
@@ -143,18 +147,20 @@ returns jsonb language plpgsql security definer set search_path='' as $$
 declare s cong_private.smpw_slots%rowtype; prior cong_private.smpw_receipts%rowtype; bid uuid; reply jsonb; code text;
 begin
  perform cong_private.smpw_lock(p,c,true);
- if sid is null or rid is null or seat_no is null or seat_no not between 1 and 3 then raise exception 'smpw_invalid_claim' using errcode='22023'; end if;
+ if sid is null or rid is null or seat_no is null or seat_no not between 1 and 6 then raise exception 'smpw_invalid_claim' using errcode='22023'; end if;
  select * into prior from cong_private.smpw_receipts where programme_id=p and account_id=auth.uid() and request_id=rid;
  if found then
   if prior.congregation_id<>c or prior.slot_id<>sid or prior.seat<>seat_no then raise exception 'smpw_request_mismatch' using errcode='22023'; end if;
   return prior.result;
  end if;
- -- The keyman position is not inferred from any congregation role.
- if seat_no=1 and not exists(select 1 from cong_private.smpw_grants a where a.programme_id=p and a.congregation_id=c and a.account_id=auth.uid() and a.may_keyman)
- then raise exception 'smpw_forbidden' using errcode='42501'; end if;
+ -- The role and capacity are the immutable published slot's values, never
+ -- an inferred congregation role or changed location capacity.
  select * into s from cong_private.smpw_slots where programme_id=p and id=sid;
  if not found then code:='closed';
  else
+  if seat_no>s.keyman_count+s.volunteer_count then raise exception 'smpw_invalid_claim' using errcode='22023'; end if;
+  if seat_no<=s.keyman_count and not exists(select 1 from cong_private.smpw_grants a where a.programme_id=p and a.congregation_id=c and a.account_id=auth.uid() and a.may_keyman)
+  then raise exception 'smpw_forbidden' using errcode='42501'; end if;
   perform 1 from cong_private.smpw_locations where programme_id=p and id=s.location_id and enabled for share;
   if not found or s.starts_at<=clock_timestamp() then code:='closed';
   elsif exists(select 1 from cong_private.smpw_bookings b where b.programme_id=p and b.slot_id=sid and b.seat=seat_no) then code:='full';
@@ -201,15 +207,15 @@ begin
      where s.programme_id=p and l.enabled and s.local_day between first_day and last_day)>30000
  then raise exception 'smpw_snapshot_too_large' using errcode='54000'; end if;
 
- select coalesce(jsonb_agg(jsonb_build_object('id',s.id,'location_id',s.location_id,'location_name',l.name,'day',s.local_day,'start_hour',s.start_hour,'starts_at',s.starts_at,'ends_at',s.ends_at,
+ select coalesce(jsonb_agg(jsonb_build_object('id',s.id,'location_id',s.location_id,'location_name',l.name,'day',s.local_day,'start_hour',s.start_hour,'starts_at',s.starts_at,'ends_at',s.ends_at,'keyman_count',s.keyman_count,'volunteer_count',s.volunteer_count,
  'occupied_seats',coalesce((select jsonb_agg(b.seat order by b.seat) from cong_private.smpw_bookings b where b.programme_id=p and b.slot_id=s.id),'[]'::jsonb)) order by s.local_day,s.start_hour,l.name,s.id),'[]'::jsonb)
  into available from cong_private.smpw_slots s join cong_private.smpw_locations l on l.programme_id=s.programme_id and l.id=s.location_id
  where s.programme_id=p and l.enabled and s.local_day between first_day and last_day;
- select coalesce(jsonb_agg(jsonb_build_object('booking_id',b.id,'slot_id',s.id,'seat',b.seat,'location_name',l.name,'starts_at',s.starts_at,'ends_at',s.ends_at,'status','confirmed') order by s.starts_at,b.id),'[]'::jsonb)
+ select coalesce(jsonb_agg(jsonb_build_object('booking_id',b.id,'slot_id',s.id,'seat',b.seat,'location_name',l.name,'starts_at',s.starts_at,'ends_at',s.ends_at,'keyman_count',s.keyman_count,'volunteer_count',s.volunteer_count,'status','confirmed') order by s.starts_at,b.id),'[]'::jsonb)
  into mine from cong_private.smpw_bookings b join cong_private.smpw_slots s on s.programme_id=b.programme_id and s.id=b.slot_id
  join cong_private.smpw_locations l on l.programme_id=s.programme_id and l.id=s.location_id
  where b.programme_id=p and b.account_id=auth.uid() and b.congregation_id=c and s.local_day between first_day and last_day;
- select coalesce(jsonb_agg(jsonb_build_object('id',l.id,'name',l.name) order by l.name,l.id),'[]'::jsonb) into sites
+ select coalesce(jsonb_agg(jsonb_build_object('id',l.id,'name',l.name,'keyman_count',l.keyman_count,'volunteer_count',l.volunteer_count) order by l.name,l.id),'[]'::jsonb) into sites
  from cong_private.smpw_locations l where l.programme_id=p and l.enabled;
  select jsonb_build_object('may_publish',a.may_publish,'may_keyman',a.may_keyman) into strict capability from cong_private.smpw_grants a
  where a.programme_id=p and a.congregation_id=c and a.account_id=auth.uid();

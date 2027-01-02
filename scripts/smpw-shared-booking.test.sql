@@ -18,7 +18,7 @@ insert into cong_private.smpw_grants values
  (current_setting('test.p')::uuid,current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000012',true,true,true),
  (current_setting('test.p')::uuid,current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000004',true,false,false),
  (current_setting('test.p')::uuid,current_setting('test.a')::uuid,'00000000-0000-0000-0000-000000000015',true,false,false);
-insert into cong_private.smpw_locations values
+insert into cong_private.smpw_locations(programme_id,id,name,enabled) values
  (current_setting('test.p')::uuid,current_setting('test.l')::uuid,'Test site A',true),
  (current_setting('test.p')::uuid,current_setting('test.l2')::uuid,'Test site B',true);
 set role authenticated;
@@ -73,3 +73,22 @@ do $$ begin
 end $$;
 reset role;
 delete from cong_private.smpw_locations where name like 'Synthetic limit site %';
+
+-- Larger location: two differently protected keyman seats and four volunteers.
+begin;
+insert into cong_private.smpw_locations(programme_id,id,name,enabled,keyman_count,volunteer_count)
+ values(current_setting('test.p')::uuid,'00000000-0000-0000-0000-000000000204','Large site',true,2,4);
+set local role authenticated;
+select set_config('test.uid','00000000-0000-0000-0000-000000000012',true);
+select set_config('test.large',public.publish_smpw_slots(current_setting('test.p')::uuid,current_setting('test.a')::uuid,
+ jsonb_build_array(jsonb_build_object('location_id','00000000-0000-0000-0000-000000000204','local_day',current_setting('test.day'),'start_hour',12)))->'slot_ids'->>0,true);
+select public.assert_true(public.claim_smpw_seat(current_setting('test.p')::uuid,current_setting('test.a')::uuid,current_setting('test.large')::uuid,2,gen_random_uuid())->>'status'='confirmed','second keyman seat bookable for eligible user');
+select set_config('test.uid','00000000-0000-0000-0000-000000000003',true);
+do $$ begin perform public.claim_smpw_seat(current_setting('test.p')::uuid,current_setting('test.a')::uuid,current_setting('test.large')::uuid,2,gen_random_uuid());raise exception 'second keyman authorization missing'; exception when insufficient_privilege then null; end $$;
+do $$ begin perform public.claim_smpw_seat(current_setting('test.p')::uuid,current_setting('test.a')::uuid,current_setting('test.s')::uuid,6,gen_random_uuid());raise exception 'sixth seat at small site'; exception when invalid_parameter_value then null; end $$;
+select public.assert_true(public.claim_smpw_seat(current_setting('test.p')::uuid,current_setting('test.a')::uuid,current_setting('test.large')::uuid,6,gen_random_uuid())->>'status'='confirmed','fourth volunteer seat bookable');
+reset role;
+update cong_private.smpw_locations set keyman_count=1,volunteer_count=2 where id='00000000-0000-0000-0000-000000000204';
+set local role authenticated;
+select public.assert_true((select (x->>'keyman_count')::int=2 and (x->>'volunteer_count')::int=4 and x->'occupied_seats'='[2,6]'::jsonb from jsonb_array_elements(public.read_smpw_snapshot(current_setting('test.p')::uuid,current_setting('test.a')::uuid,current_setting('test.day')::date,current_setting('test.day')::date)->'slots') x where x->>'id'=current_setting('test.large')),'published capacity stable despite location edit');
+rollback;
